@@ -4,6 +4,7 @@ use crate::{
 };
 use eframe::egui;
 use sortypix_app::settings::Shortcut;
+use sortypix_i18n::{t, tf};
 impl Gallery {
     pub(crate) fn shortcut_dialog(&mut self, ctx: &egui::Context) {
         if !self.shortcut_editor.open {
@@ -27,18 +28,39 @@ impl Gallery {
         egui::Modal::new(egui::Id::new("shortcut-editor")).show(ctx, |ui| {
             ui.set_width(430.);
             ui.horizontal(|ui| {
-                ui.heading("Shortcuts");
+                ui.heading(t("Settings"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Done").clicked() {
+                    if ui.button(t("Done")).clicked() {
                         self.shortcut_editor.open = false;
                     }
                 });
             });
-            ui.weak("Click a shortcut, then press your new combination.");
+            ui.horizontal(|ui| {
+                ui.label(t("Language"));
+                let current = sortypix_i18n::current();
+                let mut chosen = None;
+                egui::ComboBox::from_id_salt("language")
+                    .selected_text(current.name())
+                    .show_ui(ui, |ui| {
+                        for lang in sortypix_i18n::Lang::ALL {
+                            if ui.selectable_label(lang == current, lang.name()).clicked() {
+                                chosen = Some(lang);
+                            }
+                        }
+                    });
+                if let Some(lang) = chosen.filter(|&lang| lang != current) {
+                    self.choose_language(lang);
+                }
+            });
+            ui.separator();
+            ui.weak(t("Click a shortcut, then press your new combination."));
             if let Some(action) = self.shortcut_editor.capturing {
                 ui.colored_label(
                     crate::theme::BLUE,
-                    format!("{}: press keys · Esc cancels", action.label()),
+                    tf(
+                        "{action}: press keys · Esc cancels",
+                        &[("action", &action.label())],
+                    ),
                 );
             }
             if let Some(error) = &self.shortcut_editor.error {
@@ -55,7 +77,7 @@ impl Gallery {
                                 ui.label(action.label());
                                 let capturing = self.shortcut_editor.capturing == Some(action);
                                 let label = if capturing {
-                                    "Press keys…".into()
+                                    t("Press keys…").into()
                                 } else {
                                     shortcuts::label(&shortcuts::binding(&self.settings, action))
                                 };
@@ -74,7 +96,7 @@ impl Gallery {
                                 }
                                 if ui
                                     .small_button("×")
-                                    .on_hover_text("Remove this shortcut")
+                                    .on_hover_text(t("Remove this shortcut"))
                                     .clicked()
                                 {
                                     self.settings
@@ -88,20 +110,19 @@ impl Gallery {
                             }
                         });
                     ui.separator();
-                    ui.strong("Mouse");
-                    ui.label(if self.settings.swapped {
-                        "Left: reject · Right: keep"
-                    } else {
-                        "Left: keep · Right: reject"
-                    });
-                    ui.weak("Middle / Ctrl+click: reject through this photo");
-                    ui.weak("Drag at 100%: pan · Wheel over size: resize thumbnails");
-                    ui.checkbox(&mut self.settings.swapped, "Swap left and right clicks");
+                    ui.strong(t("Mouse"));
+                    let [left, right] = crate::mouse::legend(self.settings.swapped);
+                    ui.label(format!("{left} · {right}"));
+                    ui.weak(crate::mouse::reject_up_to_here());
+                    ui.weak(t(
+                        "Drag at 100%: pan · Wheel over the size slider: resize thumbnails",
+                    ));
+                    ui.checkbox(&mut self.settings.swapped, t("Swap left and right clicks"));
                     #[cfg(feature = "ai")]
                     self.ai_legend(ui);
                 });
             ui.separator();
-            if ui.button("Restore default shortcuts").clicked() {
+            if ui.button(t("Restore default shortcuts")).clicked() {
                 self.settings.shortcuts.clear();
                 self.shortcut_editor.capturing = None;
                 self.shortcut_editor.error = None;

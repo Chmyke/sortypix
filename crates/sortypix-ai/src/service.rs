@@ -126,6 +126,7 @@ type Loader = Box<dyn FnOnce() -> Result<Arc<dyn Model>, AiError> + Send>;
 
 enum Message {
     SetFolder(u64, Vec<(PathBuf, Option<i64>)>),
+    Forget(Vec<PathBuf>),
     Done {
         generation: u64,
         path: PathBuf,
@@ -230,6 +231,12 @@ impl Analyzer {
     /// order changed) keeps what was analysed and queues only the rest.
     pub fn set_folder(&self, generation: u64, photos: Vec<(PathBuf, Option<i64>)>) {
         let _ = self.messages.send(Message::SetFolder(generation, photos));
+    }
+
+    /// Drops what is known of files whose content changed under the same path. The next
+    /// [`Analyzer::set_folder`] queues them again.
+    pub fn forget(&self, paths: Vec<PathBuf>) {
+        let _ = self.messages.send(Message::Forget(paths));
     }
 
     pub fn status(&self) -> Status {
@@ -371,6 +378,7 @@ impl Pilot {
             };
             match message {
                 Message::SetFolder(generation, photos) => self.set_folder(generation, photos),
+                Message::Forget(paths) => self.forget(&paths),
                 Message::Done {
                     generation,
                     path,
@@ -443,6 +451,19 @@ impl Pilot {
         *lock(&self.shared.progress) = (done, self.photos.len());
         // The list changed: the analyses follow, within the usual pause.
         self.dirty = true;
+    }
+
+    fn forget(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            self.failed.remove(path);
+        }
+        let failed = self.failed.len();
+        let mut results = self.results_mut();
+        for path in paths {
+            results.records.remove(path);
+            results.tags.remove(path);
+        }
+        results.failed = failed;
     }
 
     fn done(
@@ -823,6 +844,35 @@ mod tests {
         assert!(analyzer.results().records.contains_key(&a));
         assert_eq!(analyzer.results().failed, 0);
         assert_eq!(analyzer.progress(), (1, 1));
+    }
+
+    #[test]
+    fn a_file_replaced_under_the_same_name_is_analysed_again_once_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new();
+        let analyzer = start(&fake, &dir.path().join("cache"));
+        let a = photo(dir.path(), "a.jpg", [10, 0, 0]);
+        let b = photo(dir.path(), "b.jpg", [0, 0, 0]);
+        std::fs::write(&b, "half a photo").unwrap();
+        let list = vec![(a.clone(), None), (b.clone(), None)];
+        analyzer.set_folder(1, list.clone());
+        complete(&analyzer, 1, 1);
+        let old = analyzer.results().records[&a];
+        photo(dir.path(), "a.jpg", [200, 0, 0]);
+        // The times of two writes in a row may be equal: the embedding cache would not differ.
+        std::fs::File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        photo(dir.path(), "b.jpg", [0, 90, 0]);
+        analyzer.forget(vec![a.clone(), b.clone()]);
+        analyzer.set_folder(1, list);
+        complete(&analyzer, 1, 2);
+        assert_ne!(analyzer.results().records[&a], old);
+        assert_eq!(analyzer.results().failed, 0);
+        assert_eq!(analyzer.progress(), (2, 2));
     }
 
     #[test]

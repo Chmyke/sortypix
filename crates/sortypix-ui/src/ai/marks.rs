@@ -7,6 +7,7 @@ use super::filters::Kinds;
 use super::suggest::{Badge, Mark};
 use crate::theme;
 use eframe::egui::{self, Color32, Rect, Sense, Shape, Stroke};
+use sortypix_i18n::{t, tf};
 
 /// Badge background: black at 78 %, as on the board.
 pub(crate) const BADGE_FILL: Color32 = Color32::from_black_alpha(199);
@@ -19,9 +20,12 @@ const SIBLING: Stroke = Stroke {
 /// Text and colour of a badge.
 pub(crate) fn badge_text(badge: Badge) -> (String, Color32) {
     match badge {
-        Badge::Low(percent) => (format!("Bottom {percent}%"), theme::RED),
-        Badge::OffTopic => ("Off-topic".to_string(), theme::AMBER),
-        Badge::Burst => ("Burst".to_string(), theme::DIM),
+        Badge::Low(percent) => (
+            tf("Bottom {percent}%", &[("percent", &percent)]),
+            theme::RED,
+        ),
+        Badge::OffTopic => (t("Off-topic").to_string(), theme::AMBER),
+        Badge::Burst => (t("Burst").to_string(), theme::DIM),
     }
 }
 
@@ -87,7 +91,7 @@ pub(crate) fn paint(
     painter.galley(badge.center() - galley.size() / 2., galley, color);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     Some(if tip {
-        response.on_hover_text(format!("{}\nClick for details", mark.tip))
+        response.on_hover_text(format!("{}\n{}", mark.tip, t("Click for details")))
     } else {
         response
     })

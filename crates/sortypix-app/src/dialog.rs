@@ -58,5 +58,8 @@ pub fn choose_folder() -> Result<Option<PathBuf>, String> {
         use std::os::unix::ffi::OsStringExt;
         return Ok(Some(PathBuf::from(std::ffi::OsString::from_vec(path))));
     }
-    Err("No folder dialog found: install zenity, or drop a folder on the window.".into())
+    Err(
+        sortypix_i18n::t("No folder dialog found: install zenity, or drop a folder on the window.")
+            .into(),
+    )
 }

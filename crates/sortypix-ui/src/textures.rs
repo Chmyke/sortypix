@@ -9,6 +9,7 @@ use sortypix_app::{
     decode::{DecodedImage, Resolution},
     thumbnail_cache::ThumbnailCache,
 };
+use sortypix_i18n::t;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -53,7 +54,7 @@ enum Decoded {
 fn still(image: DecodedImage) -> Result<Decoded, String> {
     let bytes = image.rgba.len();
     if bytes > STILL_LIMIT {
-        return Err("Image exceeds the display memory budget".into());
+        return Err(t("Image too large to show").into());
     }
     Ok(Decoded::Still(Still {
         image: egui::ColorImage::from_rgba_unmultiplied(
@@ -211,6 +212,16 @@ impl Textures {
         self.animated = 0;
         self.queue.set_generation(self.generation);
     }
+    /// The files at `paths` are new or changed: what was decoded from them is dropped. Every
+    /// failed preview is tried again too (a file may have been locked or half copied).
+    pub fn files_changed(&mut self, paths: &[PathBuf]) {
+        let paths: BTreeSet<&PathBuf> = paths.iter().collect();
+        self.cache.remove_if(|(path, _)| paths.contains(path));
+        self.animations.remove_if(|(path, _)| paths.contains(path));
+        self.pending.retain(|(path, _)| !paths.contains(path));
+        self.declined.retain(|(path, _)| !paths.contains(path));
+        self.errors.clear();
+    }
     pub fn poll(&mut self, ctx: &egui::Context) {
         let started = Instant::now();
         let mut imported = 0;
@@ -277,7 +288,7 @@ impl Textures {
                 Ok(Decoded::Still(still)) => {
                     if result.key.1 == 0 && still.resolution != Resolution::Native {
                         self.errors
-                            .insert(result.key, "Native resolution unavailable".into());
+                            .insert(result.key, t("Native resolution unavailable").into());
                         continue;
                     }
                     let texture = ctx.load_texture(

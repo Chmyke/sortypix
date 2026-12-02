@@ -1,5 +1,46 @@
 [
   {
+    "version": "0.4.2",
+    "date": "2026-12-02",
+    "items": [
+      {
+        "tag": "new",
+        "en": "Sortypix now speaks French as well as English. It starts in your system's language, and the keyboard button lets you switch whenever you like.",
+        "fr": "Sortypix parle désormais français en plus de l'anglais. Il démarre dans la langue de votre système, et le bouton clavier permet d'en changer quand vous voulez."
+      },
+      {
+        "tag": "new",
+        "en": "Rotating a photo now turns the file itself, without losing a single pixel of quality, so it stays the right way up in every other app too. RAW and HEIC files are left untouched, and Undo turns the photo back.",
+        "fr": "Tourner une photo tourne maintenant le fichier lui-même, sans perdre un seul pixel de qualité : elle reste à l'endroit dans toutes vos autres applications. Les fichiers RAW et HEIC restent intacts, et Annuler remet la photo comme avant."
+      },
+      {
+        "tag": "new",
+        "en": "A refresh button (or F5) picks up the photos added to the folder while you sort. Your place, your selection and your undo history stay put, so latecomers can join the queue without starting a riot.",
+        "fr": "Un bouton d'actualisation (ou F5) récupère les photos ajoutées au dossier pendant le tri. Votre place, votre sélection et vos annulations ne bougent pas : les retardataires rejoignent la file sans semer la pagaille."
+      },
+      {
+        "tag": "fix",
+        "en": "A new photo with the same name as one you already sorted can now be sorted too, instead of being told it already was.",
+        "fr": "Une nouvelle photo portant le même nom qu'une photo déjà triée peut maintenant être triée aussi, au lieu de s'entendre dire que c'est déjà fait."
+      },
+      {
+        "tag": "new",
+        "en": "Undo now shows you the photo it brought back, and a refresh outlines the newcomers for a few seconds so you can spot them.",
+        "fr": "Annuler montre maintenant la photo revenue, et une actualisation entoure les nouvelles venues quelques secondes pour les repérer."
+      },
+      {
+        "tag": "new",
+        "en": "Every greyed-out button now says why it is napping, the little squares beside the size slider are clickable, and the counter says photos instead of pics.",
+        "fr": "Chaque bouton grisé dit maintenant pourquoi il fait la sieste, les petits carrés à côté du curseur de taille sont cliquables, et le compteur parle de photos."
+      },
+      {
+        "tag": "fix",
+        "en": "The welcome screen no longer has a black lower half when the window is maximized, and a sorting folder no longer lights up when the move failed.",
+        "fr": "L'écran d'accueil n'a plus de moitié basse noire quand la fenêtre est agrandie, et un dossier de tri ne s'allume plus quand le déplacement a échoué."
+      }
+    ]
+  },
+  {
     "version": "0.4.1",
     "date": "2026-11-14",
     "items": [

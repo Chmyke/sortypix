@@ -61,6 +61,16 @@ impl<K: Ord + Clone, V> Cache<K, V> {
             &*value
         })
     }
+    pub fn remove_if(&mut self, gone: impl Fn(&K) -> bool) {
+        let used = &mut self.used;
+        self.entries.retain(|key, (_, size, _)| {
+            let keep = !gone(key);
+            if !keep {
+                *used -= *size;
+            }
+            keep
+        });
+    }
     pub fn used_bytes(&self) -> usize {
         self.used
     }

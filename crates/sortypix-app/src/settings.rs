@@ -25,6 +25,9 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient_order")]
     pub order: crate::order::FileOrder,
     pub shortcuts: BTreeMap<String, Shortcut>,
+    /// Interface language chosen by the person ("en", "fr"); none until they choose, then the
+    /// installer's or the system's language applies.
+    pub language: Option<String>,
     /// Fields this build does not know (those of Sortypix AI, of a later version), written
     /// back unchanged so both editions can share one settings file.
     #[serde(flatten)]
@@ -117,6 +120,13 @@ impl Settings {
             .clamp(MIN_THUMBNAIL_SIZE, MAX_THUMBNAIL_SIZE);
         settings
     }
+    /// The interface language: the person's choice, else the installer's or the system's.
+    pub fn language(&self) -> sortypix_i18n::Lang {
+        self.language
+            .as_deref()
+            .and_then(sortypix_i18n::Lang::from_code)
+            .unwrap_or_else(sortypix_i18n::detect)
+    }
     pub fn set_order(&mut self, order: crate::order::FileOrder) {
         self.order = order;
         self.newest_first = order == crate::order::FileOrder::Newest;
@@ -187,6 +197,7 @@ impl Default for Settings {
             newest_first: false,
             order: crate::order::FileOrder::Oldest,
             shortcuts: BTreeMap::new(),
+            language: None,
             extra: serde_json::Map::new(),
         }
     }

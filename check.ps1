@@ -99,6 +99,14 @@ try {
         }
         & (Join-Path $PSScriptRoot 'packaging/build-explorer-package.ps1')
         & (Join-Path $PSScriptRoot 'scripts/check-explorer.ps1')
+        # Microsoft Store package (maintainer only: its identity and script are not published).
+        # The locally signed twin installs here, so the certification kit can run on it when
+        # the session is elevated.
+        $store = Join-Path $PSScriptRoot 'packaging/build-store-package.ps1'
+        if (Test-Path $store) {
+            & $store
+            if ($env:SORTYPIX_SIGN_THUMBPRINT) { & $store -LocalTest -Certify }
+        }
         & (Join-Path $PSScriptRoot 'target/release/examples/performance.exe')
         if ($LASTEXITCODE -ne 0) { exit 1 }
         # Sortypix AI: the guards that the normal build has no ort and sortypix.exe no ONNX Runtime

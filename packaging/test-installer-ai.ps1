@@ -2,6 +2,16 @@
 # commands and shortcuts, uninstalls it, and proves Sortypix (installed or not) was not touched:
 # same files, same registry entries, same settings.json.
 $ErrorActionPreference = 'Stop'
+# The installer keeps its language in HKCU\Software\Sortypix; the uninstaller removes it.
+# The person's own value is put back at the end, whatever happens.
+$languageKey = 'HKCU:\Software\Sortypix'
+$savedLanguage = (Get-ItemProperty -Path $languageKey -Name Language -ErrorAction SilentlyContinue).Language
+function Restore-Language {
+    if ($null -ne $savedLanguage) {
+        New-Item -Path $languageKey -Force | Out-Null
+        Set-ItemProperty -Path $languageKey -Name Language -Value $savedLanguage
+    }
+}
 $root = Split-Path -Parent $PSScriptRoot
 $version = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'Cargo.toml')), 'version = "([^"]+)"').Groups[1].Value
 $setup = Join-Path $PSScriptRoot "out/Sortypix-AI-Setup-$version.exe"
@@ -42,7 +52,7 @@ function Get-SortypixState {
 $before = Get-SortypixState
 
 $testDir = Join-Path $root ('target/installer-test/Sortypix AI espace ' + [char]0xE9)
-$p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $testDir + '"')) -WindowStyle Hidden -PassThru -Wait
+$p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english', ('/DIR="' + $testDir + '"')) -WindowStyle Hidden -PassThru -Wait
 if ($p.ExitCode -ne 0) { throw "Install failed: $($p.ExitCode)" }
 $exe = Join-Path $testDir 'sortypix-ai.exe'
 if ((Get-FileHash $exe).Hash -ne (Get-FileHash (Join-Path $root 'target/release/sortypix-ai.exe')).Hash) { throw 'Installed binary mismatch' }
@@ -99,6 +109,7 @@ try {
 } finally { $env:SORTYPIX_AI_DIR = $previousAiDir }
 
 $p = Start-Process -FilePath (Join-Path $testDir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -PassThru -Wait
+Restore-Language
 if ($p.ExitCode -ne 0) { throw "Uninstall failed: $($p.ExitCode)" }
 # The uninstaller removes its own files from a copy that exits after it: wait for it briefly.
 $deadline = (Get-Date).AddSeconds(20)

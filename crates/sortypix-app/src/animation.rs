@@ -85,7 +85,7 @@ pub fn decode(
     decoder.set_limits(limits).map_err(|e| e.to_string())?;
     let native = decoder.dimensions();
     if native.0 == 0 || native.1 == 0 {
-        return Err("Empty GIF canvas".into());
+        return Err("Empty GIF canvas".into()); // i18n-ok: never shown
     }
     let plays = match decoder.loop_count() {
         image::metadata::LoopCount::Infinite => None,
@@ -109,7 +109,7 @@ pub fn decode(
             let previous = (width, height);
             (width, height) = (width / 2, height / 2);
             if width.max(height) < MIN_EDGE || width == 0 || height == 0 {
-                return Err("Animation exceeds the display memory budget".into());
+                return Err(sortypix_i18n::t("Animation too large to show").into());
             }
             for rgba in &mut frames {
                 let image =

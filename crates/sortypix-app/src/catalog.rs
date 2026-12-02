@@ -1,4 +1,5 @@
 use sortypix_core::PhotoId;
+use sortypix_i18n::tf;
 use std::{
     collections::BTreeMap,
     fs,
@@ -28,6 +29,12 @@ pub struct PhotoMetadata {
     pub capture_time: Option<i64>,
 }
 impl PhysicalPhoto {
+    /// Both listings saw the same files, unchanged.
+    pub fn same_files(&self, other: &Self) -> bool {
+        self.members == other.members
+            && self.bytes == other.bytes
+            && self.modified == other.modified
+    }
     pub fn display_source(&self, native: bool) -> &Path {
         if native && let Some(raw) = self.members.iter().find(|p| is_raw(p)) {
             return raw;
@@ -101,7 +108,13 @@ fn scan_paced(
     let started = std::time::Instant::now();
     let mut next = first;
     let mut files: Vec<Listed> = Vec::new();
-    for entry in fs::read_dir(root).map_err(|e| format!("Cannot open {}: {e}", root.display()))? {
+    let unreadable = |e: std::io::Error| {
+        tf(
+            "Cannot open {folder}: {error}",
+            &[("folder", &root.display()), ("error", &e)],
+        )
+    };
+    for entry in fs::read_dir(root).map_err(unreadable)? {
         let entry = entry.map_err(|e| e.to_string())?;
         if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
             continue;

@@ -191,9 +191,9 @@ fn decode_other(path: &Path, max_edge: Option<u32>) -> Result<DecodedImage, Stri
 }
 #[cfg(not(windows))]
 fn decode_other(path: &Path, _max_edge: Option<u32>) -> Result<DecodedImage, String> {
-    Err(format!(
-        "{} cannot be shown: HEIC and AVIF photos are not supported on this system yet",
-        path.display()
+    Err(sortypix_i18n::tf(
+        "{file} cannot be shown: HEIC and AVIF photos are not supported on this system yet",
+        &[("file", &path.display())],
     ))
 }
 #[cfg(windows)]

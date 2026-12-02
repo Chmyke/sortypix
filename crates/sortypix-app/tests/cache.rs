@@ -39,3 +39,14 @@ fn protected_entries_are_never_evicted_to_make_room() {
     assert!(cache.get(&2).is_none() && cache.get(&3).is_none());
     assert!(cache.used_bytes() <= 64);
 }
+#[test]
+fn removed_entries_give_their_memory_back() {
+    let mut cache = Cache::new(64);
+    for n in 0..4 {
+        cache.insert(n, n, 16);
+    }
+    cache.remove_if(|n| n % 2 == 0);
+    assert_eq!(cache.used_bytes(), 32);
+    assert!(cache.get(&0).is_none());
+    assert_eq!(cache.get(&1), Some(&1));
+}

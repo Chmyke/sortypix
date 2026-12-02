@@ -24,10 +24,11 @@ RAW + JPEG pairs stay together. Identical copies are set aside automatically.
 | Enter / Escape | Full screen / grid |
 | Z | Fit / 100% |
 | R / Shift+R | Rotate the view clockwise / counterclockwise |
+| F5 | Refresh the folder: photos added or removed meanwhile, without losing your place |
 
 All controls live in one icon toolbar at the top. Hover an icon for its action and shortcut.
 The keyboard icon opens the shortcut editor: click a binding, press your keys, and it is saved immediately. Conflicts are rejected; clear a binding or restore defaults at any time. The mouse icon swaps left/right actions.
-The green/red checklist icons keep/reject all remaining photos. The four folder icons are grouped on the left; the arrow icon opens the source folder, and the green/red ones open `keep/` and `rejected/` in the file manager once those folders exist.
+The green/red checklist icons keep/reject all remaining photos. The four folder icons are grouped on the left; the arrow icon opens the source folder, and the green/red ones open `keep/` and `rejected/` in the file manager once those folders exist. The two circling arrows beside them refresh the open folder.
 Photos fill justified rows with their original proportions, without cropping. The last
 partial row stays at the requested scale. The size slider reaches very large previews,
 with resolution adjusted for the thumbnail size and display scale. Scroll over the thumbnail-size slider or use Ctrl+wheel over photos to resize the gallery. Expand a photo using its

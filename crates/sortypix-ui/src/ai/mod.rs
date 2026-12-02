@@ -109,7 +109,8 @@ pub struct Ai {
     generation: u64,
     /// Paths and capture times last given to the analyzer, in grid order.
     sent: Vec<(PathBuf, Option<i64>)>,
-    /// A folder was opened and its list not sent yet (even an empty one must be).
+    /// A folder was opened, or files were forgotten, and its list not sent since (even an
+    /// empty or unchanged one must be).
     opened: bool,
     /// The worker's last snapshot, capture order, with each photo's quarter turns.
     base: Vec<PhysicalPhoto>,
@@ -291,6 +292,15 @@ impl Ai {
         self.opened = true;
         self.search = Search::default();
         self.stamp = None;
+    }
+
+    /// A refresh found new or changed files under these paths: they are analysed (again) with
+    /// the next list. The search and what is known of the other photos stay.
+    pub(crate) fn files_changed(&mut self, paths: &[PathBuf]) {
+        if let Some(analyzer) = self.analyzer.as_ref().filter(|_| !paths.is_empty()) {
+            analyzer.forget(paths.to_vec());
+            self.opened = true;
+        }
     }
 
     pub(crate) fn state(&self) -> State {

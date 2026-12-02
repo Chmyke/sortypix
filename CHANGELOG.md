@@ -2,6 +2,16 @@
 
 What changed in Sortypix, as you would notice it. Newest first.
 
+## 0.4.2 · 2026-12-02
+
+- **New** · Sortypix now speaks French as well as English. It starts in your system's language, and the keyboard button lets you switch whenever you like.
+- **New** · Rotating a photo now turns the file itself, without losing a single pixel of quality, so it stays the right way up in every other app too. RAW and HEIC files are left untouched, and Undo turns the photo back.
+- **New** · A refresh button (or F5) picks up the photos added to the folder while you sort. Your place, your selection and your undo history stay put, so latecomers can join the queue without starting a riot.
+- **Fixed** · A new photo with the same name as one you already sorted can now be sorted too, instead of being told it already was.
+- **New** · Undo now shows you the photo it brought back, and a refresh outlines the newcomers for a few seconds so you can spot them.
+- **New** · Every greyed-out button now says why it is napping, the little squares beside the size slider are clickable, and the counter says photos instead of pics.
+- **Fixed** · The welcome screen no longer has a black lower half when the window is maximized, and a sorting folder no longer lights up when the move failed.
+
 ## 0.4.1 · 2026-11-14
 
 - Folders open much faster, RAW folders and memory cards most of all: Sortypix now reads only the few bytes it needs from each photo instead of the whole file, and reads several photos at once.

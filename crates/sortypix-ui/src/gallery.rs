@@ -8,6 +8,7 @@ use sortypix_app::{
     worker::{Command, Worker},
 };
 use sortypix_core::{Decision, PhotoId};
+use sortypix_i18n::{t, tf};
 use std::{
     path::PathBuf,
     sync::{Arc, mpsc},
@@ -21,6 +22,9 @@ pub struct Gallery {
     settings_path: PathBuf,
     pub(crate) restore_position: bool,
     pub(crate) scroll_offset: f32,
+    /// After a refresh: the photo to keep at the top of the grid, and how much of its cell is
+    /// above it. The selection does not move.
+    pub(crate) anchor: Option<(PhotoId, f32)>,
     pub(crate) scroll_down: bool,
     pub(crate) grid_rect: egui::Rect,
     pub(crate) textures: Textures,
@@ -41,8 +45,13 @@ pub struct Gallery {
     pub(crate) in_flight: Vec<(u64, Vec<PhotoId>)>,
     /// A decision was sent this frame: its photos leave the grid at the start of the next.
     hide_due: bool,
-    /// Last sorting destination, lit briefly on its folder icon.
+    /// Last sorting destination, lit briefly on its folder icon once the move happened.
     pub(crate) flash: Option<(Decision, Instant)>,
+    /// Photos a refresh brought, outlined for a moment.
+    pub(crate) fresh: Option<(std::collections::BTreeSet<PhotoId>, Instant)>,
+    /// The undo command waiting for its snapshot (0: none): the photo it brings back is
+    /// selected and shown.
+    undo_seq: u64,
     pub(crate) notice: Option<(String, Instant)>,
     pub(crate) undo_count: usize,
     error: Option<String>,
@@ -84,6 +93,12 @@ impl Gallery {
             )
         };
         let settings = Settings::load(&path);
+        // The probes read English texts: they always run in English.
+        sortypix_i18n::set(if diagnostic.is_some() {
+            sortypix_i18n::Lang::En
+        } else {
+            settings.language()
+        });
         let open = folder.or_else(|| settings.last_folder.clone());
         let wake_ctx = ctx.clone();
         let mut app = Self {
@@ -95,6 +110,7 @@ impl Gallery {
             settings_path: path,
             restore_position: false,
             scroll_offset: 0.,
+            anchor: None,
             scroll_down: true,
             grid_rect: egui::Rect::NOTHING,
             root: None,
@@ -109,6 +125,8 @@ impl Gallery {
             in_flight: Vec::new(),
             hide_due: false,
             flash: None,
+            fresh: None,
+            undo_seq: 0,
             notice: None,
             undo_count: 0,
             error: None,
@@ -203,6 +221,7 @@ impl Gallery {
         self.visible_ready_sent = false;
         self.catalog_final = false;
         self.pending_transition = None;
+        self.anchor = None;
         #[cfg(feature = "ai")]
         self.ai.folder_opened();
         self.send(Command::Open(folder));
@@ -210,7 +229,6 @@ impl Gallery {
     pub(crate) fn decide(&mut self, ids: Vec<PhotoId>, decision: Decision) {
         if !ids.is_empty() {
             if self.send(Command::Decide(ids.clone(), decision)) {
-                self.flash = Some((decision, Instant::now()));
                 self.in_flight.push((self.sent, ids));
                 self.undo_count += 1;
                 // PITFALL: the grid may be drawing this frame from the current layout.
@@ -251,17 +269,60 @@ impl Gallery {
         self.layout.invalidate();
         self.hide_in_flight();
     }
+    pub(crate) fn undo(&mut self) {
+        if self.send(Command::Undo) {
+            self.undo_seq = self.sent;
+        }
+    }
     pub(crate) fn current_id(&self) -> Option<PhotoId> {
         self.photos.get(self.selected).map(|p| p.id)
     }
+    /// The photo at the top of the grid as it was last drawn. `None` at the very top, where
+    /// photos that arrive above are the ones to show.
+    pub(crate) fn grid_anchor(&self) -> Option<(PhotoId, f32)> {
+        if self.viewer || self.scroll_offset <= 0. {
+            return None;
+        }
+        let top = self.scroll_offset;
+        let row = self.layout.visible(top, top).start;
+        let index = self.layout.rows.get(row)?.start;
+        let cell = self.layout.cells.get(index)?;
+        let fraction = ((top - cell.top()) / cell.height()).clamp(0., 1.);
+        Some((self.photos.get(index)?.id, fraction))
+    }
+    /// A refresh was answered: previews and analysis forget the files it read.
+    fn refreshed(&mut self, found: sortypix_app::engine::Refreshed) {
+        self.textures.files_changed(&found.read);
+        #[cfg(feature = "ai")]
+        self.ai.files_changed(&found.read);
+        let notice =
+            crate::feedback::refresh_notice(found.added, found.removed, !found.read.is_empty());
+        self.notice = Some((notice, Instant::now()));
+    }
     fn poll(&mut self, ctx: &egui::Context) {
+        // Taken while the photos are still the ones the layout was made of.
+        let anchor = self.grid_anchor();
         if std::mem::take(&mut self.hide_due) {
             self.hide_in_flight();
         }
         // Only the newest snapshot is shown: each one carries the whole catalog, so the
         // ones a burst of gestures queued behind it would be arranged for nothing.
         let mut newest = None;
-        while let Ok(state) = self.worker.events.try_recv() {
+        let mut refreshed = false;
+        while let Ok(mut state) = self.worker.events.try_recv() {
+            if let Some(found) = state.refreshed.take() {
+                self.refreshed(found);
+                self.anchor = anchor;
+                refreshed = true;
+            }
+            if let Some(decision) = state.sorted {
+                self.flash = Some((decision, Instant::now()));
+            }
+            if !state.changed.is_empty() {
+                self.textures.files_changed(&state.changed);
+                #[cfg(feature = "ai")]
+                self.ai.files_changed(&state.changed);
+            }
             if let Some(benchmark) = &mut self.benchmark {
                 benchmark.observe_catalog(state.catalog_final);
             }
@@ -272,6 +333,9 @@ impl Gallery {
         }
         if let Some(state) = newest {
             let previous_id = self.photos.get(self.selected).map(|p| p.id);
+            let before: std::collections::BTreeSet<PhotoId> =
+                self.photos.iter().map(|p| p.id).collect();
+            let undone = self.undo_seq > 0 && state.handled >= self.undo_seq;
             self.in_flight.retain(|(seq, _)| *seq > state.handled);
             self.photos = state.photos;
             self.layout.invalidate();
@@ -300,6 +364,18 @@ impl Gallery {
                 .and_then(|id| self.photos.iter().position(|p| p.id == id))
                 .unwrap_or(self.selected)
                 .min(self.photos.len().saturating_sub(1));
+            let arrived = arrivals(&before, &self.photos);
+            if undone {
+                self.undo_seq = 0;
+                if let Some(&first) = arrived.first() {
+                    self.selected = first;
+                    self.grid_scroll_to_focus = true;
+                }
+            }
+            if refreshed && !arrived.is_empty() {
+                let ids = arrived.iter().map(|&i| self.photos[i].id).collect();
+                self.fresh = Some((ids, Instant::now()));
+            }
             if self.photos.is_empty() {
                 self.viewer = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -334,7 +410,22 @@ impl Gallery {
     ) {
         if let Err(error) = self.settings.save(&self.settings_path) {
             self.settings.shortcuts = previous;
-            self.shortcut_editor.error = Some(format!("Could not save shortcuts: {error}"));
+            self.shortcut_editor.error = Some(tf(
+                "Could not save shortcuts: {error}",
+                &[("error", &error)],
+            ));
+        }
+    }
+    /// The person picks the interface language: it applies at once and is kept.
+    pub(crate) fn choose_language(&mut self, lang: sortypix_i18n::Lang) {
+        sortypix_i18n::set(lang);
+        sortypix_i18n::remember(lang);
+        self.settings.language = Some(lang.code().into());
+        if let Err(error) = self.settings.save(&self.settings_path) {
+            self.error = Some(tf(
+                "Could not save the settings: {error}",
+                &[("error", &error)],
+            ));
         }
     }
     pub(crate) fn open_sorted_folder(&mut self, decision: Decision) {
@@ -346,9 +437,9 @@ impl Gallery {
             Decision::Reject => "rejected",
         });
         if !folder.is_dir() {
-            self.error = Some(format!(
-                "{} is not available yet. Sort a photo into this folder first.",
-                folder.display()
+            self.error = Some(tf(
+                "{folder} does not exist yet: sort a photo into it first.",
+                &[("folder", &folder.display())],
             ));
             return;
         }
@@ -362,7 +453,10 @@ impl Gallery {
             "xdg-open"
         };
         if let Err(error) = std::process::Command::new(manager).arg(folder).spawn() {
-            self.error = Some(format!("Could not open folder: {error}"));
+            self.error = Some(tf(
+                "Could not open the folder: {error}",
+                &[("error", &error)],
+            ));
         }
     }
     pub(crate) fn choose(&mut self, ctx: egui::Context) {
@@ -438,6 +532,11 @@ impl Gallery {
                 crate::feedback::NOTICE.saturating_sub(now.saturating_duration_since(at)),
             );
         }
+        if let Some((_, at)) = self.fresh
+            && crate::feedback::fresh(at, now) > 0.
+        {
+            ctx.request_repaint_after(crate::feedback::GLOW_FRAME);
+        }
         if self.hide_due {
             ctx.request_repaint();
         }
@@ -451,11 +550,13 @@ impl Gallery {
     fn empty_screen(&mut self, ui: &mut egui::Ui) {
         ui.add_space(ui.available_height() * 0.2);
         ui.vertical_centered(|ui| {
-            ui.heading("Open a photo folder");
+            ui.heading(t("Open a photo folder"));
             ui.add_space(12.);
-            ui.label("Drop a folder of photos here, or open one to start sorting.");
+            ui.label(t(
+                "Drop a folder of photos here, or open one to start sorting.",
+            ));
             ui.add_space(20.);
-            if ui.button("Open folder").clicked() {
+            if ui.button(t("Open folder")).clicked() {
                 self.choose(ui.ctx().clone());
             }
             ui.add_space(28.);
@@ -471,7 +572,9 @@ impl Gallery {
             }
             ui.label(self.shortcut_tip(crate::shortcuts::Action::Undo));
             ui.add_space(20.);
-            ui.weak("Nothing is deleted. Keep and reject move photos into separate folders.");
+            ui.weak(t(
+                "Nothing is deleted. Keep and reject move photos into separate folders.",
+            ));
         });
     }
 }
@@ -486,10 +589,15 @@ impl eframe::App for Gallery {
                 bottom: 4,
             })
             .show(ui, |ui| {
+                // The background covers the whole window, even where nothing is drawn.
+                ui.set_min_size(ui.available_size());
                 ui.spacing_mut().item_spacing.y = 4.;
                 self.contents(ui);
             });
         self.run_benchmark(ui.ctx(), frame.info().cpu_usage);
+    }
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        crate::theme::BG.to_normalized_gamma_f32()
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if self.viewer
@@ -521,6 +629,15 @@ impl eframe::App for Gallery {
             );
         }
     }
+}
+/// Indexes, in display order, of the photos that were not in `before`.
+fn arrivals(before: &std::collections::BTreeSet<PhotoId>, photos: &[PhysicalPhoto]) -> Vec<usize> {
+    if before.is_empty() {
+        return Vec::new();
+    }
+    (0..photos.len())
+        .filter(|&i| !before.contains(&photos[i].id))
+        .collect()
 }
 /// `photos` and their `turns` without `hidden`; the selection stays on the same photo when it
 /// stays, else at the same place.
@@ -570,5 +687,21 @@ mod tests {
         let (left, _, selected) = without(photos, vec![0; 4], &all, 3);
         assert!(left.is_empty());
         assert_eq!(selected, 0);
+    }
+    #[test]
+    fn photos_brought_back_or_found_are_located_in_display_order() {
+        let photo = |id| PhysicalPhoto {
+            id: PhotoId(id),
+            members: vec![PathBuf::from(format!("{id}.jpg"))].into(),
+            modified: 0,
+            aspect_ratio: 1.5,
+            capture_time: None,
+            bytes: 0,
+        };
+        let shown: Vec<_> = [4, 0, 7, 1, 9].into_iter().map(photo).collect();
+        let before = [0, 1, 4].into_iter().map(PhotoId).collect();
+        assert_eq!(arrivals(&before, &shown), [2, 4]);
+        // A folder that just opened brings nothing to point at.
+        assert!(arrivals(&Default::default(), &shown).is_empty());
     }
 }

@@ -4,6 +4,7 @@
 //! only once the file is found at its destination with its size, and gone from its source.
 use crate::catalog::PhysicalPhoto;
 use sortypix_core::{Decision, PhotoId};
+use sortypix_i18n::{t, tf};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -147,7 +148,10 @@ impl<F: FileOps> Storage<F> {
         for (from, to) in photo.members.iter().zip(targets) {
             let bytes = fs::symlink_metadata(from).map(|m| m.len());
             if let Err(error) = self.files.move_no_replace(from, &to) {
-                let message = format!("Could not move {}: {error}", from.display());
+                let message = tf(
+                    "Could not move {file}: {error}",
+                    &[("file", &from.display()), ("error", &error)],
+                );
                 return Err(self.roll_back(tx, start, message));
             }
             let arrived = arrived(&to, from, bytes.as_ref().ok().copied());
@@ -160,7 +164,10 @@ impl<F: FileOps> Storage<F> {
                 });
             }
             if let Err(problem) = arrived {
-                let message = format!("Could not move {}: {problem}", from.display());
+                let message = tf(
+                    "Could not move {file}: {error}",
+                    &[("file", &from.display()), ("error", &problem)],
+                );
                 return Err(self.roll_back(tx, start, message));
             }
         }
@@ -172,9 +179,9 @@ impl<F: FileOps> Storage<F> {
         while tx.moves.len() > start {
             let moved = &tx.moves[tx.moves.len() - 1];
             if let Err(error) = self.files.move_no_replace(&moved.to, &moved.from) {
-                message.push_str(&format!(
-                    ". Recovery pending for {}: {error}. Use Undo to retry.",
-                    moved.to.display()
+                message.push_str(&tf(
+                    ". Recovery pending for {file}: {error}. Use Undo to retry.",
+                    &[("file", &moved.to.display()), ("error", &error)],
                 ));
                 break;
             }
@@ -187,9 +194,9 @@ impl<F: FileOps> Storage<F> {
         if let Some(tx) = self.journal.last_mut() {
             while let Some(moved) = tx.moves.last() {
                 if let Err(e) = self.files.move_no_replace(&moved.to, &moved.from) {
-                    report.errors.push(format!(
-                        "Cannot restore {}: {e}. Resolve the conflict and retry Undo.",
-                        moved.from.display()
+                    report.errors.push(tf(
+                        "Cannot restore {file}: {error}. Resolve the conflict and retry Undo.",
+                        &[("file", &moved.from.display()), ("error", &e)],
                     ));
                     break;
                 }
@@ -213,8 +220,8 @@ impl<F: FileOps> Storage<F> {
 /// The file left `from` and reached `to` whole: a driver that reports success without moving
 /// (some network or USB devices) must not make a photo disappear from the session.
 fn arrived(to: &Path, from: &Path, bytes: Option<u64>) -> Result<(), String> {
-    let found =
-        fs::symlink_metadata(to).map_err(|_| "it did not reach the sorting folder".to_owned())?;
+    let found = fs::symlink_metadata(to)
+        .map_err(|_| t("it did not reach the sorting folder").to_owned())?;
     if bytes.is_some_and(|bytes| bytes != found.len()) {
         return Err(format!(
             "{} has {} bytes instead of {}",
@@ -224,7 +231,7 @@ fn arrived(to: &Path, from: &Path, bytes: Option<u64>) -> Result<(), String> {
         ));
     }
     if fs::symlink_metadata(from).is_ok() {
-        return Err("it is still in the folder after the move".into());
+        return Err(t("it is still in the folder after the move").into());
     }
     Ok(())
 }
@@ -253,7 +260,7 @@ fn targets(photo: &PhysicalPhoto, destination: &Path) -> Result<Vec<PathBuf>, St
             return Ok(paths);
         }
     }
-    Err("No available destination name".into())
+    Err(t("No free name in the sorting folder").into())
 }
 /// The folder's volume refuses every write. Only what the system reports for sure counts: a
 /// permission denied on one folder still shows at the first gesture, with its own message.

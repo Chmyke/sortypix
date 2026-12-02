@@ -100,14 +100,21 @@ struct OpenCommand {
 }
 impl IExplorerCommand_Impl for OpenCommand_Impl {
     fn GetTitle(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
-        text("Open with Sortypix")
+        // The installer's or Sortypix's language, else the system's: Explorer has no other.
+        text(sortypix_i18n::in_lang(
+            sortypix_i18n::detect(),
+            "Open with Sortypix",
+        ))
     }
     fn GetIcon(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
         let exe = executable()?;
         text(&format!("{},0", exe.display()))
     }
     fn GetToolTip(&self, _: Ref<IShellItemArray>) -> Result<PWSTR> {
-        text("Open this photo folder in Sortypix")
+        text(sortypix_i18n::in_lang(
+            sortypix_i18n::detect(),
+            "Open this photo folder in Sortypix",
+        ))
     }
     fn GetCanonicalName(&self) -> Result<GUID> {
         Ok(COMMAND_ID)
@@ -224,7 +231,10 @@ mod tests {
             assert_eq!(DllCanUnloadNow(), S_FALSE);
             let command: IExplorerCommand = factory.CreateInstance(None).unwrap();
             let title = command.GetTitle(None).unwrap();
-            assert_eq!(title.to_string().unwrap(), "Open with Sortypix");
+            assert_eq!(
+                title.to_string().unwrap(),
+                sortypix_i18n::in_lang(sortypix_i18n::detect(), "Open with Sortypix")
+            );
             CoTaskMemFree(Some(title.0.cast()));
             assert_eq!(command.GetState(None, false).unwrap(), ECS_HIDDEN.0 as u32);
             assert!(command.Invoke(None, None).is_err());

@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use sortypix_ai::{Likely, SEARCH_MIN};
 use sortypix_app::order::FileOrder;
+use sortypix_i18n::t;
 
 /// What the analysis knows of one photo of the folder (all `None` until it is analysed).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -70,10 +71,10 @@ impl Order {
         match self.file() {
             Some(file) => file.label(),
             None => match self {
-                Order::LowestScore => "Lowest score first",
-                Order::HighestScore => "Highest score first",
-                Order::MostVaried => "Most varied first",
-                _ => "Bursts",
+                Order::LowestScore => t("Lowest score first"),
+                Order::HighestScore => t("Highest score first"),
+                Order::MostVaried => t("Most varied first"),
+                _ => t("Bursts"),
             },
         }
     }

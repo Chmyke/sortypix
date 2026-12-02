@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, Rect, Response, Sense, Stroke, StrokeKind};
 pub enum Icon {
     Folder,
     SourceFolder,
+    Refresh,
     Undo,
     Rotate,
     Zoom,
@@ -21,11 +22,19 @@ pub enum Icon {
     Expand,
     Contract,
 }
-pub fn button(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool) -> Response {
-    lit_button(ui, icon, tip, enabled, 0.)
+/// Icon button; `blocked` says why it is greyed out, shown in its tooltip.
+pub fn button(ui: &mut egui::Ui, icon: Icon, tip: &str, blocked: Option<&str>) -> Response {
+    lit_button(ui, icon, tip, blocked, 0.)
 }
 /// Icon button whose own color glows behind it; `glow` fades from 1 to 0.
-pub fn lit_button(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool, glow: f32) -> Response {
+pub fn lit_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    tip: &str,
+    blocked: Option<&str>,
+    glow: f32,
+) -> Response {
+    let enabled = blocked.is_none();
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(32., 32.), Sense::click());
         if response.hovered() || response.has_focus() {
@@ -56,6 +65,11 @@ pub fn lit_button(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool, glow:
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tip)
+            .on_disabled_hover_text(format!(
+                "{tip}
+{}",
+                blocked.unwrap_or_default()
+            ))
     })
     .inner
 }
@@ -86,7 +100,14 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         ))
     };
     match icon {
-        Icon::Folder | Icon::SourceFolder | Icon::KeptFolder | Icon::RejectedFolder => {
+        Icon::SourceFolder => {
+            // A window with an arrow leaving it: shown in the system file manager, unlike
+            // the folder icon that opens a folder in Sortypix.
+            line(&[(-1., -8.), (-8., -8.), (-8., 8.), (8., 8.), (8., 1.)]);
+            line(&[(-2., 2.), (8., -8.)]);
+            line(&[(2., -8.), (8., -8.), (8., -2.)]);
+        }
+        Icon::Folder | Icon::KeptFolder | Icon::RejectedFolder => {
             line(&[
                 (-9., -7.),
                 (-3., -7.),
@@ -96,16 +117,30 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 (-9., 7.),
                 (-9., -7.),
             ]);
-            if matches!(icon, Icon::SourceFolder) {
-                line(&[(-4., 4.), (4., -1.)]);
-                line(&[(0., -1.), (4., -1.), (4., 3.)]);
-            } else if matches!(icon, Icon::KeptFolder) {
+            if matches!(icon, Icon::KeptFolder) {
                 line(&[(-4., 2.), (-1., 5.), (5., -1.)]);
             } else if matches!(icon, Icon::RejectedFolder) {
                 line(&[(-3., 0.), (3., 5.)]);
                 line(&[(-3., 5.), (3., 0.)]);
             } else {
                 line(&[(-8., -1.), (8., -1.)]);
+            }
+        }
+        Icon::Refresh => {
+            // Two arrows chasing each other; the single arc around a photo is Rotate.
+            for side in [1., -1.] {
+                let points = (0..20)
+                    .map(|i| {
+                        let a = -2.75 + i as f32 / 19. * 2.35;
+                        c + egui::vec2(a.cos() * 8., a.sin() * 8.) * side
+                    })
+                    .collect();
+                p.add(egui::Shape::line(points, stroke));
+                line(&[
+                    (7.8 * side, -8.2 * side),
+                    (7.4 * side, -3.1 * side),
+                    (2.4 * side, -3.6 * side),
+                ]);
             }
         }
         Icon::Undo => {

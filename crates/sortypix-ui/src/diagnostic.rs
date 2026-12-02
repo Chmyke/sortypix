@@ -17,13 +17,18 @@ pub struct Diagnostic {
     pub reject_all_target: Option<egui::Pos2>,
     pub rotate_target: Option<egui::Pos2>,
     pub mouse_target: Option<egui::Pos2>,
-    turns_before: u8,
+    pub refresh_target: Option<egui::Pos2>,
+    /// The folder being sorted, where the refresh stages add a photo.
+    pub sorted_folder: Option<PathBuf>,
+    /// Proportions of the photo turned on it, as shown (a file turn or a screen turn).
+    shape_before: f32,
     click_pending: bool,
     wheel: Option<egui::Pos2>,
     count: usize,
     pub(crate) pointer: Option<(egui::Pos2, bool)>,
     held_at: Option<egui::Pos2>,
     held_id: Option<sortypix_core::PhotoId>,
+    selected_id: Option<sortypix_core::PhotoId>,
     /// Sortypix AI: text typed into the focused field, a pointer move, the AI stages.
     #[cfg(feature = "ai")]
     pub(crate) text: Option<String>,
@@ -37,8 +42,8 @@ pub struct Diagnostic {
 }
 /// Sortypix AI also waits for its model and the analysis of the folder.
 #[cfg(not(feature = "ai"))]
-// Under check-ui.ps1's 55 s timeout.
-const LIMIT: Duration = Duration::from_secs(50);
+// Under check-ui.ps1's 65 s timeout.
+const LIMIT: Duration = Duration::from_secs(60);
 #[cfg(feature = "ai")]
 const LIMIT: Duration = Duration::from_secs(150);
 impl Diagnostic {
@@ -68,13 +73,16 @@ impl Diagnostic {
             reject_all_target: None,
             rotate_target: None,
             mouse_target: None,
-            turns_before: 0,
+            refresh_target: None,
+            sorted_folder: None,
+            shape_before: 1.,
             click_pending: false,
             wheel: None,
             count: 0,
             pointer: None,
             held_at: None,
             held_id: None,
+            selected_id: None,
             #[cfg(feature = "ai")]
             text: None,
             #[cfg(feature = "ai")]
@@ -84,6 +92,10 @@ impl Diagnostic {
             #[cfg(feature = "ai")]
             ai: None,
         }
+    }
+    /// The photo the refresh stages add, then remove.
+    fn added_file(&self) -> Option<PathBuf> {
+        Some(self.sorted_folder.as_ref()?.join("Alpine-000.jpg"))
     }
     pub fn inject(&mut self, input: &mut egui::RawInput) {
         if let Some(pos) = self.wheel.take() {
@@ -166,6 +178,28 @@ impl Diagnostic {
         }
     }
 }
+/// The copy takes the time of `from` (Linux gives it the current one), so it sorts beside it.
+fn copy_with_time(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::copy(from, to)?;
+    let modified = std::fs::metadata(from)?.modified()?;
+    std::fs::File::options()
+        .write(true)
+        .open(to)?
+        .set_modified(modified)
+}
+/// Width over height of a photo as the grid shows it.
+fn shown_shape(
+    photos: &[sortypix_app::catalog::PhysicalPhoto],
+    turns: &[u8],
+    index: usize,
+) -> Option<f32> {
+    let ratio = photos.get(index)?.aspect_ratio;
+    Some(if turns.get(index)? % 2 == 1 {
+        1. / ratio
+    } else {
+        ratio
+    })
+}
 impl crate::gallery::Gallery {
     pub(crate) fn run_diagnostic(&mut self, ctx: &egui::Context) {
         let Some(d) = &mut self.diagnostic else {
@@ -207,6 +241,7 @@ impl crate::gallery::Gallery {
         match d.stage {
             1 => {
                 d.count = self.photos.len();
+                d.sorted_folder = self.root.clone();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }
             3 | 5 | 7 | 9 | 11 | 13 | 15 => {
@@ -221,7 +256,9 @@ impl crate::gallery::Gallery {
                     7 => self.photos.len() + 3 == d.count,
                     11 => self.viewer,
                     13 => self.zoom,
-                    15 => self.turns.get(self.selected) == Some(&1),
+                    // A JPEG turns on disk, another format on screen: either way it shows turned.
+                    15 => shown_shape(&self.photos, &self.turns, self.selected)
+                        .is_some_and(|shape| (shape * d.shape_before - 1.).abs() < 0.01),
                     _ => false,
                 };
                 if !valid {
@@ -247,7 +284,11 @@ impl crate::gallery::Gallery {
             8 => d.keys.push((egui::Key::Z, true)),
             10 => d.keys.push((egui::Key::Enter, false)),
             12 => d.keys.push((egui::Key::Z, false)),
-            14 => d.keys.push((egui::Key::R, false)),
+            14 => {
+                d.shape_before =
+                    shown_shape(&self.photos, &self.turns, self.selected).unwrap_or(1.);
+                d.keys.push((egui::Key::R, false));
+            }
             16 => d.keys.push((egui::Key::Z, true)),
             17 => d.keys.push((egui::Key::Escape, false)),
             18 => {
@@ -404,23 +445,23 @@ impl crate::gallery::Gallery {
             }
             47 => {
                 d.held_id = self.photos.get(2).map(|p| p.id);
-                d.turns_before = self.turns.get(2).copied().unwrap_or_default();
+                d.shape_before = shown_shape(&self.photos, &self.turns, 2).unwrap_or(1.);
                 d.pointer = d.rotate_target.map(|p| (p, true));
             }
             48 => d.pointer = d.rotate_target.map(|p| (p, false)),
             49 | 51 => {
                 let expected = if d.stage == 49 {
-                    (d.turns_before + 1) % 4
+                    1. / d.shape_before
                 } else {
-                    d.turns_before
+                    d.shape_before
                 };
                 let turns = self
                     .photos
                     .iter()
                     .position(|p| Some(p.id) == d.held_id)
-                    .and_then(|i| self.turns.get(i).copied());
+                    .and_then(|i| shown_shape(&self.photos, &self.turns, i));
                 let history = usize::from(d.stage == 49);
-                if turns != Some(expected)
+                if turns.is_none_or(|shape| (shape - expected).abs() > 0.01)
                     || self.photos.len() != d.count
                     || self.undo_count != history
                 {
@@ -466,13 +507,85 @@ impl crate::gallery::Gallery {
                 }
             }
             54 => d.pointer = d.mouse_target.map(|p| (p, false)),
+            // Refresh: a photo another program adds above the view arrives without moving it.
+            56 => {
+                self.selected = self.photos.len().saturating_sub(1);
+                self.grid_scroll_to_focus = true;
+            }
+            57 => {
+                let held = self.grid_anchor().map(|(id, _)| id);
+                let selected = self.current_id();
+                let Some(d) = &mut self.diagnostic else {
+                    return;
+                };
+                d.held_id = held;
+                d.selected_id = selected;
+                let copied = self
+                    .photos
+                    .first()
+                    .zip(d.added_file())
+                    .is_some_and(|(p, to)| copy_with_time(&p.members[0], &to).is_ok());
+                if d.held_id.is_none() || !copied {
+                    let _ = std::fs::write(
+                        d.folder.join("FAIL.txt"),
+                        "Refresh not prepared: the grid did not scroll or the copy failed",
+                    );
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                d.pointer = d.refresh_target.map(|p| (p, true));
+            }
+            58 => d.pointer = d.refresh_target.map(|p| (p, false)),
+            59 | 60 => {
+                let added = usize::from(d.stage == 59);
+                let expected = ["1 photo gone", "1 new photo"][added];
+                let notice = self.notice.as_ref().map(|(text, _)| text.as_str());
+                // The photo that was at the top of the view still crosses it.
+                let held = self
+                    .photos
+                    .iter()
+                    .position(|p| Some(p.id) == d.held_id)
+                    .and_then(|i| self.layout.cells.get(i))
+                    .is_some_and(|cell| {
+                        cell.top() <= self.scroll_offset + 2.
+                            && cell.bottom() >= self.scroll_offset - 2.
+                    });
+                if self.photos.len() != d.count + added
+                    || notice != Some(expected)
+                    || self.undo_count != 0
+                    || self.photos.get(self.selected).map(|p| p.id) != d.selected_id
+                    || (d.stage == 59 && !held)
+                {
+                    let _ = std::fs::write(
+                        d.folder.join("FAIL.txt"),
+                        format!(
+                            "Refresh failed at stage {}: photos {}/{}, notice {notice:?}, undo {}, selected {}, view held {held}",
+                            d.stage,
+                            self.photos.len(),
+                            d.count,
+                            self.undo_count,
+                            self.selected
+                        ),
+                    );
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                if d.stage == 59 {
+                    if let Some(file) = d.added_file() {
+                        let _ = std::fs::remove_file(file);
+                    }
+                    d.keys.push((egui::Key::F5, false));
+                }
+            }
             // The order menu (Sortypix AI checks its own): largest first.
             #[cfg(not(feature = "ai"))]
-            56 => d.pointer = self.order_targets.button.map(|p| (p, true)),
+            61 => d.pointer = self.order_targets.button.map(|p| (p, true)),
             #[cfg(not(feature = "ai"))]
-            57 => d.pointer = self.order_targets.button.map(|p| (p, false)),
+            62 => d.pointer = self.order_targets.button.map(|p| (p, false)),
             #[cfg(not(feature = "ai"))]
-            58 => {
+            63 => {
                 d.held_at = self
                     .order_targets
                     .entries
@@ -482,9 +595,9 @@ impl crate::gallery::Gallery {
                 d.pointer = d.held_at.map(|p| (p, true));
             }
             #[cfg(not(feature = "ai"))]
-            59 => d.pointer = d.held_at.map(|p| (p, false)),
+            64 => d.pointer = d.held_at.map(|p| (p, false)),
             #[cfg(not(feature = "ai"))]
-            60 => {
+            65 => {
                 let sorted = self.photos.windows(2).all(|w| w[0].bytes >= w[1].bytes);
                 if self.settings.order != sortypix_app::order::FileOrder::Largest
                     || !sorted
@@ -516,7 +629,7 @@ impl crate::gallery::Gallery {
                 if passed {
                     let _ = std::fs::write(
                         d.folder.join("PASS.txt"),
-                        "Keyboard, batch click, undo, full screen, zoom, rotation, resize/UI scale, collapse, shortcut editing/conflicts/persistence/dispatch keep/reject-all icons very large thumbnails, Ctrl+wheel, rotate on photo, decision glow, mouse swap notice and order menu verified",
+                        "Keyboard, batch click, undo, full screen, zoom, rotation, resize/UI scale, collapse, shortcut editing/conflicts/persistence/dispatch keep/reject-all icons very large thumbnails, Ctrl+wheel, rotate on photo, decision glow, mouse swap notice, refresh (button, F5, view kept) and order menu verified",
                     );
                 } else {
                     d.record_incomplete(self.photos.len(), self.undo_count, self.viewer);

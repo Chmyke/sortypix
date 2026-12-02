@@ -84,9 +84,9 @@ pub fn decode(path: &Path, max_edge: Option<u32>) -> Result<DecodedImage, String
             ))
         })
         .map_err(|e| {
-            format!(
-                "Cannot decode {}. Windows may need a compatible image codec: {e}",
-                path.display()
+            sortypix_i18n::tf(
+                "Cannot decode {file}. Windows may need a compatible image codec: {error}",
+                &[("file", &path.display()), ("error", &e)],
             )
         })?;
     let orientation = crate::metadata::orientation(path);

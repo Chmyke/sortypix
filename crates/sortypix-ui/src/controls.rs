@@ -5,6 +5,7 @@ use crate::{
 use eframe::egui;
 use sortypix_app::worker::Command;
 use sortypix_core::Decision;
+use sortypix_i18n::t;
 impl Gallery {
     pub(crate) fn shortcut_tip(&self, action: Action) -> String {
         let binding = shortcuts::binding(&self.settings, action);
@@ -14,10 +15,21 @@ impl Gallery {
             format!("{} · {}", action.label(), shortcuts::label(&binding))
         }
     }
-    pub(crate) fn rotate_tip(&self) -> String {
+    /// The rotation control's tooltip, which says whether the file itself turns.
+    pub(crate) fn rotate_tip(&self, index: usize) -> String {
+        let written = self
+            .photos
+            .get(index)
+            .is_some_and(|p| sortypix_app::rotation::method(p.display_source(false)).is_some());
         format!(
-            "{} · Shift+click: rotate left",
-            self.shortcut_tip(Action::RotateRight)
+            "{} · {}\n{}",
+            self.shortcut_tip(Action::RotateRight),
+            t("Shift+click: rotate left"),
+            if written {
+                t("The file is turned, without loss")
+            } else {
+                t("RAW, HEIC and similar files are never changed: the turn is only shown")
+            }
         )
     }
     pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
@@ -58,11 +70,14 @@ impl Gallery {
                     self.open_explorer(root);
                 }
             }
+            Action::Refresh => {
+                if self.root.is_some() {
+                    self.send(Command::Refresh);
+                }
+            }
             Action::OpenKept => self.open_sorted_folder(Decision::Keep),
             Action::OpenRejected => self.open_sorted_folder(Decision::Reject),
-            Action::Undo => {
-                self.send(Command::Undo);
-            }
+            Action::Undo => self.undo(),
             Action::KeepAll | Action::RejectAll => self.decide(
                 self.photos.iter().map(|p| p.id).collect(),
                 if action == Action::KeepAll {

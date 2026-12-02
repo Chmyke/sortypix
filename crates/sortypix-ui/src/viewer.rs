@@ -6,6 +6,7 @@ use crate::{
 use eframe::egui::{self, Color32, Rect, Sense};
 use sortypix_app::worker::Command;
 use sortypix_core::Decision;
+use sortypix_i18n::t;
 impl Gallery {
     pub(crate) fn viewer(&mut self, ui: &mut egui::Ui) {
         let Some(photo) = self.photos.get(self.selected).cloned() else {
@@ -65,7 +66,7 @@ impl Gallery {
             let text = self
                 .textures
                 .error(source, if self.zoom { 0 } else { fit_edge })
-                .unwrap_or("Loading full resolution…");
+                .unwrap_or(t("Loading full resolution…"));
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -78,7 +79,7 @@ impl Gallery {
             ui.painter().text(
                 rect.left_top() + egui::vec2(12., 12.),
                 egui::Align2::LEFT_TOP,
-                "JPEG preview · RAW native resolution unavailable",
+                t("JPEG preview · RAW native resolution unavailable"),
                 egui::FontId::proportional(14.),
                 crate::theme::AMBER,
             );
@@ -100,7 +101,11 @@ impl Gallery {
                 ("rotate", photo.id.0),
                 crate::icons::Icon::Rotate,
             );
-            if rotate.on_hover_text(self.rotate_tip()).clicked() && !self.shortcut_editor.open {
+            if rotate
+                .on_hover_text(self.rotate_tip(self.selected))
+                .clicked()
+                && !self.shortcut_editor.open
+            {
                 let right = !ui.input(|i| i.modifiers.shift);
                 self.send(Command::Rotate(photo.id, right));
                 return;

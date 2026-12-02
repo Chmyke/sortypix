@@ -1,6 +1,7 @@
 //! ROLE: Transient feedback that never moves the photos: decision glow, notices, errors.
 //! OWNER: Gallery stores the timestamps; this module only decides timing and paints overlays.
 use eframe::egui;
+use sortypix_i18n::{t, tn};
 use std::time::{Duration, Instant};
 
 /// Short file moves stay invisible; only a slow drive shows the busy state.
@@ -34,7 +35,15 @@ pub fn slow_spinner(ui: &mut egui::Ui) -> egui::Response {
     }
     response
 }
-pub const NOTICE: Duration = Duration::from_millis(2500);
+pub const NOTICE: Duration = Duration::from_secs(5);
+/// How long photos a refresh found stay outlined.
+pub const FRESH: Duration = Duration::from_secs(5);
+
+/// Outline strength of photos a refresh found: full, then fading over the last second.
+pub fn fresh(since: Instant, now: Instant) -> f32 {
+    let left = FRESH.saturating_sub(now.saturating_duration_since(since));
+    left.as_secs_f32().min(1.)
+}
 
 pub fn busy_shown(since: Option<Instant>, now: Instant) -> bool {
     since.is_some_and(|since| now.saturating_duration_since(since) >= BUSY_DELAY)
@@ -53,6 +62,19 @@ pub fn glow(since: Instant, now: Instant) -> f32 {
 
 pub fn notice_shown(since: Instant, now: Instant) -> bool {
     now.saturating_duration_since(since) < NOTICE
+}
+
+/// What a refresh found, so a click always answers even when the new photos are off screen.
+pub fn refresh_notice(added: usize, removed: usize, changed: bool) -> String {
+    let new = || tn(added, "{n} new photo", "{n} new photos");
+    let gone = || tn(removed, "{n} photo gone", "{n} photos gone");
+    match (added, removed) {
+        (0, 0) if changed => t("Folder refreshed").into(),
+        (0, 0) => t("No new photos").into(),
+        (_, 0) => new(),
+        (0, _) => gone(),
+        _ => format!("{} · {}", new(), gone()),
+    }
 }
 
 pub fn position_label(selected: usize, count: usize) -> String {
@@ -91,7 +113,7 @@ pub fn overlay(ctx: &egui::Context, error: &mut Option<String>, notice: Option<&
                     ui.set_max_width((ctx.content_rect().width() - 64.).max(160.));
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(color, text);
-                        if error.is_some() && ui.small_button("Dismiss").clicked() {
+                        if error.is_some() && ui.small_button(t("Dismiss")).clicked() {
                             *error = None;
                         }
                     });
@@ -118,6 +140,23 @@ mod tests {
         assert!(middle > 0. && middle < 1.);
         assert_eq!(glow(start, start + GLOW), 0.);
         assert_eq!(glow(start, start + Duration::from_secs(5)), 0.);
+    }
+    #[test]
+    fn a_refresh_always_says_what_it_found() {
+        assert_eq!(refresh_notice(0, 0, false), "No new photos");
+        assert_eq!(refresh_notice(0, 0, true), "Folder refreshed");
+        assert_eq!(refresh_notice(1, 0, true), "1 new photo");
+        assert_eq!(refresh_notice(12, 0, true), "12 new photos");
+        assert_eq!(refresh_notice(0, 1, false), "1 photo gone");
+        assert_eq!(refresh_notice(2, 3, true), "2 new photos · 3 photos gone");
+    }
+    #[test]
+    fn found_photos_stay_outlined_then_fade() {
+        let start = Instant::now();
+        assert_eq!(fresh(start, start + Duration::from_secs(2)), 1.);
+        let fading = fresh(start, start + FRESH - Duration::from_millis(500));
+        assert!(fading > 0. && fading < 1.);
+        assert_eq!(fresh(start, start + FRESH), 0.);
     }
     #[test]
     fn notices_expire() {

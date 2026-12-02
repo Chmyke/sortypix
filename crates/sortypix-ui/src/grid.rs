@@ -6,6 +6,7 @@ use crate::{
 use eframe::egui::{self, Rect, Sense};
 use sortypix_app::worker::Command;
 use sortypix_core::Decision;
+use sortypix_i18n::t;
 
 fn should_record_resume(busy: bool, restore_position: bool, catalog_final: bool) -> bool {
     !busy && !restore_position && catalog_final
@@ -28,8 +29,14 @@ impl Gallery {
                 }
             }),
         );
+        // The gutter stays reserved (`geometry`), so the photos never move when it appears.
         let scroll = egui::ScrollArea::vertical()
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
+        let fresh = self.fresh.as_ref().and_then(|(ids, at)| {
+            let strength = crate::feedback::fresh(*at, std::time::Instant::now());
+            (strength > 0.).then(|| (ids.clone(), strength))
+        });
+        let anchor = self.anchor.take();
         let scroll = if let Some(resume) = self.pending_transition.take() {
             if let Some(root) = &self.root
                 && let Some((index, offset)) =
@@ -53,6 +60,11 @@ impl Gallery {
             }
             self.restore_position = false;
             scroll.vertical_scroll_offset(offset)
+        } else if let Some((id, fraction)) = anchor
+            && let Some(index) = self.photos.iter().position(|p| p.id == id)
+            && let Some(cell) = self.layout.cells.get(index)
+        {
+            scroll.vertical_scroll_offset(cell.top() + cell.height() * fraction)
         } else {
             scroll
         };
@@ -132,12 +144,25 @@ impl Gallery {
                                 photo_rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 if self.textures.error(source, edge).is_some() {
-                                    "Preview unavailable"
+                                    t("Preview unavailable")
                                 } else {
-                                    "Loading…"
+                                    t("Loading…")
                                 },
                                 egui::FontId::proportional(13.),
                                 crate::theme::DIM,
+                            );
+                        }
+                        if let Some((ids, strength)) = &fresh
+                            && ids.contains(&photo_id)
+                        {
+                            ui.painter().rect_stroke(
+                                rect.shrink(1.),
+                                8,
+                                egui::Stroke::new(
+                                    3.,
+                                    crate::theme::AMBER.gamma_multiply(*strength),
+                                ),
+                                egui::StrokeKind::Inside,
                             );
                         }
                         if index == self.selected {
@@ -157,7 +182,7 @@ impl Gallery {
                                     .clicked()
                             });
                         let rotate = rotate_overlay(ui, &response, rect, photo_id.0)
-                            .is_some_and(|r| r.on_hover_text(self.rotate_tip()).clicked());
+                            .is_some_and(|r| r.on_hover_text(self.rotate_tip(index)).clicked());
                         if rotate && !self.busy && !self.shortcut_editor.open {
                             self.selected = index;
                             let right = !ui.input(|i| i.modifiers.shift);
@@ -270,15 +295,12 @@ pub(crate) fn resize_input(
                 modifiers,
                 ..
             } if modifiers.ctrl && pointer.is_some_and(|p| rect.contains(p)) => {
-                let scale = match unit {
-                    egui::MouseWheelUnit::Point => 1.,
-                    egui::MouseWheelUnit::Line => 40.,
-                    egui::MouseWheelUnit::Page => 200.,
+                let notches = match unit {
+                    egui::MouseWheelUnit::Point => delta.y / 40.,
+                    egui::MouseWheelUnit::Line => delta.y,
+                    egui::MouseWheelUnit::Page => delta.y * 5.,
                 };
-                *size = (*size * (delta.y * scale * 0.002).exp()).clamp(
-                    sortypix_app::settings::MIN_THUMBNAIL_SIZE,
-                    sortypix_app::settings::MAX_THUMBNAIL_SIZE,
-                );
+                *size = crate::toolbar::step_size(*size, notches);
                 return false;
             }
             _ => {}

@@ -2555,7 +2555,7 @@ dependencies = [
 
 [[package]]
 name = "sortypix-ai"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "image",
  "libc",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "sortypix-app"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "image",
  "jxl-oxide",
@@ -2581,18 +2581,27 @@ dependencies = [
  "serde_json",
  "sha2",
  "sortypix-core",
+ "sortypix-i18n",
  "tempfile",
  "windows",
 ]
 
 [[package]]
 name = "sortypix-core"
-version = "0.4.1"
+version = "0.4.2"
+
+[[package]]
+name = "sortypix-i18n"
+version = "0.4.2"
+dependencies = [
+ "windows",
+]
 
 [[package]]
 name = "sortypix-shell"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
+ "sortypix-i18n",
  "tempfile",
  "windows",
  "windows-core",
@@ -2600,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "sortypix-ui"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "eframe",
  "image",
@@ -2609,6 +2618,7 @@ dependencies = [
  "sortypix-ai",
  "sortypix-app",
  "sortypix-core",
+ "sortypix-i18n",
  "tempfile",
  "windows",
  "winit",

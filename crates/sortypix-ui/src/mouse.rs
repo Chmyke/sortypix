@@ -1,13 +1,18 @@
 //! A slender contoured silhouette with inset, matching left and right button curves.
 use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke};
+use sortypix_i18n::t;
 /// Left and right button meanings, shared by the tooltip, the swap notice and the empty screen.
 pub fn legend(swapped: bool) -> [&'static str; 2] {
     if swapped {
-        ["Left click: reject", "Right click: keep"]
+        [t("Left click: reject"), t("Right click: keep")]
     } else {
-        ["Left click: keep", "Right click: reject"]
+        [t("Left click: keep"), t("Right click: reject")]
     }
+}
+/// What the middle click and Ctrl+click do on a photo.
+pub fn reject_up_to_here() -> &'static str {
+    t("Middle / Ctrl+click: reject all up to here")
 }
 pub fn visual_size(height: f32) -> egui::Vec2 {
     egui::vec2(30. * height / 46., height)

@@ -9,6 +9,7 @@
 use std::collections::HashSet;
 
 use super::suggest::Marks;
+use sortypix_i18n::t;
 
 /// The three kinds of marks of the design board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,12 +25,12 @@ pub(crate) enum Kind {
 impl Kind {
     pub(crate) const ALL: [Kind; 3] = [Kind::Low, Kind::OffTopic, Kind::Burst];
 
-    /// Name in the menu ("Low score only", "Low score badge").
-    pub(crate) fn label(self) -> &'static str {
+    /// Its badge toggle in the menu ("Low score badge").
+    pub(crate) fn badge_label(self) -> &'static str {
         match self {
-            Kind::Low => "Low score",
-            Kind::OffTopic => "Off-topic",
-            Kind::Burst => "Burst",
+            Kind::Low => t("Low score badge"),
+            Kind::OffTopic => t("Off-topic badge"),
+            Kind::Burst => t("Burst badge"),
         }
     }
 
@@ -76,10 +77,10 @@ impl Kinds {
 /// The "Show" entries of the menu: everything, or only the photos with one kind of mark.
 pub(crate) fn show_label(show: Option<Kind>) -> &'static str {
     match show {
-        None => "All photos",
-        Some(Kind::Low) => "Low score only",
-        Some(Kind::OffTopic) => "Off-topic only",
-        Some(Kind::Burst) => "Bursts only",
+        None => t("All photos"),
+        Some(Kind::Low) => t("Low score only"),
+        Some(Kind::OffTopic) => t("Off-topic only"),
+        Some(Kind::Burst) => t("Bursts only"),
     }
 }
 
@@ -203,7 +204,7 @@ mod tests {
             assert_eq!(Kind::from_key(kind.key()), Some(kind));
             kinds.set(kind, true);
             assert!(kinds.has(kind));
-            for label in [kind.label(), show_label(Some(kind))] {
+            for label in [kind.badge_label(), show_label(Some(kind))] {
                 assert!(!label.contains('\u{2014}') && !label.contains(" \u{2013} ")); // dash-ok
             }
         }

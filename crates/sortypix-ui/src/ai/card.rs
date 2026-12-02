@@ -7,14 +7,15 @@
 //! worded as an estimate ("Likely reason") and only for a photo in the lower half of the
 //! folder; a probe `ai_quality` did not recognise is never named.
 use super::marks::{BADGE_FILL, badge_text};
-use super::suggest::{Badge, SCORE_TIP, Standing, standing};
+use super::suggest::{Badge, Standing, score_tip, standing};
 use super::view::Facts;
 use crate::gallery::Gallery;
 use crate::shortcuts::{self, Action};
 use crate::theme;
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
-use sortypix_ai::{Likely, OFF_TOPIC_Z};
+use sortypix_ai::{Likely, OFF_TOPIC_Z, Reason};
 use sortypix_core::PhotoId;
+use sortypix_i18n::{t, tf};
 
 /// Width of the card.
 const WIDTH: f32 = 280.;
@@ -58,9 +59,13 @@ fn line(text: impl Into<String>, tone: Tone) -> Line {
 }
 
 /// Hover text of the tags.
-pub(crate) const TAGS_TIP: &str = "Tags are guesses from what the photo looks like, the clearest first. Nothing is written in the file.";
+pub(crate) fn tags_tip() -> &'static str {
+    t(
+        "Tags are guesses from what the photo looks like, the clearest first. Nothing is written in the file.",
+    )
+}
 
-/// The card's tags as one line (diagnostic).
+/// The card's tags as one line, in English (diagnostic only, never shown).
 pub(crate) fn tag_line(names: &[&str]) -> String {
     if names.is_empty() {
         "Tags: none clear".to_string()
@@ -70,71 +75,98 @@ pub(crate) fn tag_line(names: &[&str]) -> String {
 }
 
 /// Hover text of the reason line.
-pub(crate) const REASON_TIP: &str = "An estimate from what the photo looks like next to the rest of the folder, not a certainty. Only blur is recognized reliably for now.";
+pub(crate) fn reason_tip() -> &'static str {
+    t(
+        "An estimate from what the photo looks like next to the rest of the folder, not a certainty. Only blur is recognized reliably for now.",
+    )
+}
+
+/// Plain words for a reason (after "Likely reason: "), in the interface's language.
+fn reason_label(reason: Reason) -> &'static str {
+    match reason {
+        Reason::Blurry => t("blurry or out of focus"),
+        Reason::Dark => t("too dark"),
+        Reason::Overexposed => t("too bright, washed out"),
+        Reason::Noisy => t("noisy or grainy"),
+        Reason::Compressed => t("low quality, heavily compressed"),
+    }
+}
 
 /// What the card says of a photo with these `facts`, among the folder's analysed `scores`;
 /// `suggested` when the grid suggests it for rejection.
 pub(crate) fn content(facts: &Facts, scores: &[f32], suggested: bool) -> Vec<Line> {
     let mut lines = Vec::new();
     let Some(score) = facts.score else {
-        lines.push(line("Not analysed yet", Tone::Dim));
+        lines.push(line(t("Not analysed yet"), Tone::Dim));
         return lines;
     };
     let standing = standing(score, scores);
     if let Some(s) = standing {
         lines.push(Line {
-            tip: Some(SCORE_TIP),
+            tip: Some(score_tip()),
             ..line(
                 match s {
-                    Standing::Lowest(p) => format!("Bottom {p}% of this folder for visual appeal"),
-                    Standing::Highest(p) => format!("Top {p}% of this folder for visual appeal"),
+                    Standing::Lowest(p) => tf(
+                        "Bottom {percent}% of this folder for visual appeal",
+                        &[("percent", &p)],
+                    ),
+                    Standing::Highest(p) => tf(
+                        "Top {percent}% of this folder for visual appeal",
+                        &[("percent", &p)],
+                    ),
                 },
                 Tone::Text,
             )
         });
     }
     lines.push(Line {
-        tip: Some(SCORE_TIP),
+        tip: Some(score_tip()),
         ..line(
-            format!("Aesthetic score {score:.1} (LAION, about 1 to 10)"),
+            tf(
+                "Aesthetic score {score} (LAION, about 1 to 10)",
+                &[("score", &format!("{score:.1}"))],
+            ),
             Tone::Dim,
         )
     });
     if matches!(standing, Some(Standing::Lowest(_))) {
         let reason = match facts.reason {
             Some(Likely::Clear(reason)) => Some(line(
-                format!("Likely reason: {}", reason.label()),
+                tf(
+                    "Likely reason: {reason}",
+                    &[("reason", &reason_label(reason))],
+                ),
                 Tone::Text,
             )),
-            Some(Likely::Unclear) => Some(line("No clear reason", Tone::Dim)),
+            Some(Likely::Unclear) => Some(line(t("No clear reason"), Tone::Dim)),
             None => None,
         };
         lines.extend(reason.map(|l| Line {
-            tip: Some(REASON_TIP),
+            tip: Some(reason_tip()),
             ..l
         }));
     }
     match facts.off_topic {
         Some(z) if z > OFF_TOPIC_Z => {
             lines.push(line(
-                "Off-topic: unlike the rest of the folder",
+                t("Off-topic: unlike the rest of the folder"),
                 Tone::Amber,
             ));
         }
-        Some(_) => lines.push(line("Fits with the rest of the folder", Tone::Dim)),
+        Some(_) => lines.push(line(t("Fits with the rest of the folder"), Tone::Dim)),
         None => {}
     }
     if let Some(burst) = facts.burst {
         lines.push(line(
-            format!(
-                "Burst: one of {} similar shots taken together, outlined in the grid",
-                burst.size
+            tf(
+                "Burst: one of {count} similar shots taken together, outlined in the grid",
+                &[("count", &burst.size)],
             ),
             Tone::Text,
         ));
     }
     if suggested {
-        lines.push(line("Suggested for rejection", Tone::Red));
+        lines.push(line(t("Suggested for rejection"), Tone::Red));
     }
     lines
 }
@@ -154,7 +186,7 @@ impl Gallery {
     /// A tag of the card clicked: the grid shows the photos carrying it (the search becomes it).
     pub(crate) fn ai_show_tag(&mut self, word: u16) {
         if let Some(w) = sortypix_ai::vocabulary::VOCABULARY.get(usize::from(word)) {
-            self.ai.search.text = super::search::complete("", w.name);
+            self.ai.search.text = super::search::complete("", sortypix_i18n::tag(w.name));
             self.ai.search.submit();
         }
     }
@@ -211,9 +243,12 @@ impl Gallery {
             .max(grid.top() + GAP);
         let close_key = shortcuts::binding(&self.settings, Action::PhotoCard);
         let hint = if close_key.key.is_empty() {
-            "Esc closes".to_string()
+            t("Esc closes").to_string()
         } else {
-            format!("{} or Esc closes", shortcuts::label(&close_key))
+            tf(
+                "{key} or Esc closes",
+                &[("key", &shortcuts::label(&close_key))],
+            )
         };
         let mut close = false;
         let mut close_at = None;
@@ -257,7 +292,7 @@ impl Gallery {
                             ui.painter()
                                 .line_segment([r.right_top(), r.left_bottom()], stroke);
                             close_at = Some(cross.center());
-                            close = response.on_hover_text("Close").clicked();
+                            close = response.on_hover_text(t("Close")).clicked();
                         });
                         for l in &lines {
                             let label = ui.add(
@@ -271,25 +306,31 @@ impl Gallery {
                         if let Some(tags) = &tags {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.;
-                                ui.label(RichText::new("Tags").color(theme::DIM));
+                                ui.label(RichText::new(t("Tags")).color(theme::DIM));
                                 if tags.is_empty() {
-                                    ui.label(RichText::new("none clear").color(theme::DIM))
-                                        .on_hover_text(TAGS_TIP);
+                                    ui.label(RichText::new(t("none clear")).color(theme::DIM))
+                                        .on_hover_text(tags_tip());
                                 }
-                                for t in tags.iter() {
+                                for found in tags.iter() {
+                                    let name = sortypix_i18n::tag(found.name());
                                     let button = egui::Button::new(
-                                        RichText::new(t.name()).small().color(theme::TEXT),
+                                        RichText::new(name).small().color(theme::TEXT),
                                     )
                                     .corner_radius(9)
                                     .stroke(Stroke::new(1., theme::LINE));
-                                    let response = ui.add(button).on_hover_text(format!(
-                                        "About {:.0}% sure. Click to show the photos tagged {}.\n{TAGS_TIP}",
-                                        100. * t.probability,
-                                        t.name()
-                                    ));
-                                    tag_targets.push((t.word, response.rect.center()));
+                                    let sure = tf(
+                                        "About {percent}% sure. Click to show the photos tagged {tag}.",
+                                        &[
+                                            ("percent", &format!("{:.0}", 100. * found.probability)),
+                                            ("tag", &name),
+                                        ],
+                                    );
+                                    let response = ui
+                                        .add(button)
+                                        .on_hover_text(format!("{sure}\n{}", tags_tip()));
+                                    tag_targets.push((found.word, response.rect.center()));
                                     if response.clicked() {
-                                        picked = Some(t.word);
+                                        picked = Some(found.word);
                                     }
                                 }
                             });
@@ -317,19 +358,21 @@ impl Gallery {
     pub(crate) fn ai_legend(&mut self, ui: &mut egui::Ui) {
         self.ai.legend_drawn = true;
         ui.separator();
-        ui.strong("Marks");
+        ui.strong(t("Marks"));
         let entries = [
             (
                 Badge::Low(8),
-                "Low visual appeal: its rank in the folder, among the lowest share set by Suggest, outlined in red",
+                t(
+                    "Low visual appeal: its rank in the folder, among the lowest share set by Suggest, outlined in red",
+                ),
             ),
             (
                 Badge::OffTopic,
-                "Off-topic: unlike the rest of the folder, outlined in red",
+                t("Off-topic: unlike the rest of the folder, outlined in red"),
             ),
             (
                 Badge::Burst,
-                "Burst: similar shots taken together, only marked",
+                t("Burst: similar shots taken together, only marked"),
             ),
         ];
         egui::Grid::new("sortypix-ai-legend")
@@ -349,12 +392,12 @@ impl Gallery {
             });
         let key = shortcuts::binding(&self.settings, Action::PhotoCard);
         ui.weak(if key.key.is_empty() {
-            "Click a badge for the photo's details. Suggestions only: nothing moves until you sort."
+            t("Click a badge for the photo's details. Suggestions only: nothing moves until you sort.")
                 .to_string()
         } else {
-            format!(
-                "Click a badge or press {} for the photo's details. Suggestions only: nothing moves until you sort.",
-                shortcuts::label(&key)
+            tf(
+                "Click a badge or press {key} for the photo's details. Suggestions only: nothing moves until you sort.",
+                &[("key", &shortcuts::label(&key))],
             )
         });
     }
@@ -364,7 +407,6 @@ impl Gallery {
 mod tests {
     use super::*;
     use crate::ai::view::Burst;
-    use sortypix_ai::Reason;
 
     fn facts(score: f32) -> Facts {
         Facts {
@@ -397,10 +439,10 @@ mod tests {
         low.reason = Some(Likely::Clear(Reason::Blurry));
         let lines = content(&low, &scores, true);
         assert_eq!(lines[0].text, "Bottom 10% of this folder for visual appeal");
-        assert_eq!(lines[0].tip, Some(SCORE_TIP));
+        assert_eq!(lines[0].tip, Some(score_tip()));
         assert_eq!(lines[1].text, "Aesthetic score 1.0 (LAION, about 1 to 10)");
         assert_eq!(lines[2].text, "Likely reason: blurry or out of focus");
-        assert_eq!(lines[2].tip, Some(REASON_TIP));
+        assert_eq!(lines[2].tip, Some(reason_tip()));
         assert_eq!(lines.last().unwrap().text, "Suggested for rejection");
         low.reason = Some(Likely::Unclear);
         assert_eq!(content(&low, &scores, false)[2].text, "No clear reason");
@@ -451,9 +493,9 @@ mod tests {
         for l in content(&f, &scores, true) {
             assert!(!l.text.contains('\u{2014}') && !l.text.contains(" \u{2013} ")); // dash-ok
         }
-        assert!(!REASON_TIP.contains('\u{2014}')); // dash-ok
-        assert!(!SCORE_TIP.contains('\u{2014}')); // dash-ok
-        assert!(!TAGS_TIP.contains('\u{2014}')); // dash-ok
+        assert!(!reason_tip().contains('\u{2014}')); // dash-ok
+        assert!(!score_tip().contains('\u{2014}')); // dash-ok
+        assert!(!tags_tip().contains('\u{2014}')); // dash-ok
         assert_eq!(tag_line(&[]), "Tags: none clear");
         assert_eq!(tag_line(&["dog", "beach"]), "Tags: dog, beach");
         // A single analysed photo has no rank, only its score.

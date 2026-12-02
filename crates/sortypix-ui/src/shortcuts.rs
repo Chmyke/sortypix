@@ -1,6 +1,7 @@
 //! One keyboard map for dispatch, editing and tooltips. Empty keys disable actions.
 use eframe::egui::{self, Key, Modifiers};
 use sortypix_app::settings::{Settings, Shortcut};
+use sortypix_i18n::{t, tf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -22,12 +23,13 @@ pub enum Action {
     OpenKept,
     OpenRejected,
     OpenSource,
+    Refresh,
     /// Sortypix AI: the details card of the hovered or selected photo.
     #[cfg(feature = "ai")]
     PhotoCard,
 }
 /// Actions of the edition: Sortypix AI adds its photo card.
-const COUNT: usize = 18 + cfg!(feature = "ai") as usize;
+const COUNT: usize = 19 + cfg!(feature = "ai") as usize;
 impl Action {
     pub const ALL: [Self; COUNT] = [
         Self::Keep,
@@ -48,6 +50,7 @@ impl Action {
         Self::OpenKept,
         Self::OpenRejected,
         Self::OpenSource,
+        Self::Refresh,
         #[cfg(feature = "ai")]
         Self::PhotoCard,
     ];
@@ -71,32 +74,40 @@ impl Action {
             Self::OpenKept => "open_kept",
             Self::OpenRejected => "open_rejected",
             Self::OpenSource => "open_source",
+            Self::Refresh => "refresh",
             #[cfg(feature = "ai")]
             Self::PhotoCard => "photo_card",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
-            Self::Keep => "Keep photo",
-            Self::Reject => "Reject photo",
-            Self::Undo => "Undo",
-            Self::Expand => "Open full screen",
-            Self::Collapse => "Back to grid",
-            Self::Zoom => "Fit / 100%",
-            Self::RotateRight => "Rotate right",
-            Self::RotateLeft => "Rotate left",
-            Self::Next => "Next photo",
-            Self::Previous => "Previous photo",
-            Self::Down => "Next row",
-            Self::Up => "Previous row",
-            Self::Open => "Open photo folder",
-            Self::KeepAll => "Keep all remaining",
-            Self::RejectAll => "Reject all remaining",
-            Self::OpenKept => "Open kept folder",
-            Self::OpenRejected => "Open rejected folder",
-            Self::OpenSource => "Open source folder in Explorer",
+            Self::Keep => t("Keep photo"),
+            Self::Reject => t("Reject photo"),
+            Self::Undo => t("Undo"),
+            Self::Expand => t("Open full screen"),
+            Self::Collapse => t("Back to grid"),
+            Self::Zoom => t("Fit / 100%"),
+            Self::RotateRight => t("Rotate right"),
+            Self::RotateLeft => t("Rotate left"),
+            Self::Next => t("Next photo"),
+            Self::Previous => t("Previous photo"),
+            Self::Down => t("Next row"),
+            Self::Up => t("Previous row"),
+            Self::Open => t("Open photo folder"),
+            Self::KeepAll => t("Keep all remaining"),
+            Self::RejectAll => t("Reject all remaining"),
+            Self::OpenKept => t("Open kept folder"),
+            Self::OpenRejected => t("Open rejected folder"),
+            Self::OpenSource => {
+                if cfg!(windows) {
+                    t("Show the folder in Explorer")
+                } else {
+                    t("Show the folder in the file manager")
+                }
+            }
+            Self::Refresh => t("Refresh folder"),
             #[cfg(feature = "ai")]
-            Self::PhotoCard => "Photo details",
+            Self::PhotoCard => t("Photo details"),
         }
     }
     pub fn default_binding(self) -> Shortcut {
@@ -109,6 +120,7 @@ impl Action {
             Self::RotateRight | Self::RotateLeft => "R",
             Self::Next => "ArrowRight",
             Self::Previous => "ArrowLeft",
+            Self::Refresh => "F5",
             #[cfg(feature = "ai")]
             Self::PhotoCard => "I",
             _ => "",
@@ -148,7 +160,7 @@ fn same_keys(a: &Shortcut, b: &Shortcut) -> bool {
 }
 pub fn label(binding: &Shortcut) -> String {
     if binding.key.is_empty() {
-        return "Not assigned".into();
+        return t("Not assigned").into();
     }
     let mut parts = Vec::new();
     if binding.ctrl {
@@ -158,10 +170,25 @@ pub fn label(binding: &Shortcut) -> String {
         parts.push("Alt");
     }
     if binding.shift {
-        parts.push("Shift");
+        parts.push(t("Shift"));
     }
-    parts.push(&binding.key);
+    parts.push(key_name(&binding.key));
     parts.join("+")
+}
+/// A key as shown, named in the interface's language. The default fonts have no arrow glyphs.
+fn key_name(key: &str) -> &str {
+    match key {
+        "ArrowUp" => t("Up arrow"),
+        "ArrowDown" => t("Down arrow"),
+        "ArrowLeft" => t("Left arrow"),
+        "ArrowRight" => t("Right arrow"),
+        "Escape" => t("Esc"),
+        "Enter" => t("Enter"),
+        "Space" => t("Space"),
+        "Backspace" => t("Backspace"),
+        "Delete" => t("Delete"),
+        _ => key,
+    }
 }
 pub fn from_key(key: Key, modifiers: Modifiers) -> Shortcut {
     Shortcut {
@@ -182,13 +209,12 @@ pub fn resolve(settings: &Settings, key: Key, modifiers: Modifiers) -> Option<Ac
 }
 pub fn assign(settings: &mut Settings, action: Action, candidate: Shortcut) -> Result<(), String> {
     if !candidate.key.is_empty() {
-        Key::from_name(&candidate.key).ok_or("Unknown key")?;
+        Key::from_name(&candidate.key).ok_or(t("Unknown key"))?;
         for other in Action::ALL {
             if other != action && same_keys(&binding(settings, other), &candidate) {
-                return Err(format!(
-                    "{} is already used for {}.",
-                    label(&candidate),
-                    other.label()
+                return Err(tf(
+                    "{keys} is already used for {action}.",
+                    &[("keys", &label(&candidate)), ("action", &other.label())],
                 ));
             }
         }
@@ -326,7 +352,7 @@ mod tests {
     #[test]
     fn sortypix_ai_adds_the_photo_card_on_i() {
         let s = Settings::default();
-        assert_eq!(Action::ALL.len(), 19);
+        assert_eq!(Action::ALL.len(), 20);
         assert_eq!(
             resolve(&s, Key::I, Modifiers::NONE),
             Some(Action::PhotoCard)
@@ -343,8 +369,12 @@ mod tests {
     }
     #[cfg(not(feature = "ai"))]
     #[test]
-    fn normal_sortypix_keeps_its_eighteen_actions() {
-        assert_eq!(Action::ALL.len(), 18);
+    fn normal_sortypix_keeps_its_nineteen_actions() {
+        assert_eq!(Action::ALL.len(), 19);
+        assert_eq!(
+            resolve(&Settings::default(), Key::F5, Modifiers::NONE),
+            Some(Action::Refresh)
+        );
         assert_eq!(resolve(&Settings::default(), Key::I, Modifiers::NONE), None);
     }
     #[test]

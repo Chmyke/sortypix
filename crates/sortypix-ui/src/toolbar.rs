@@ -5,8 +5,8 @@ use crate::{
     theme,
 };
 use eframe::egui::{self, RichText, Sense, Stroke};
-use sortypix_app::worker::Command;
 use sortypix_core::Decision;
+use sortypix_i18n::{t, tn};
 use std::time::Instant;
 impl Gallery {
     pub(crate) fn toolbar(&mut self, ui: &mut egui::Ui) {
@@ -17,11 +17,16 @@ impl Gallery {
                 .filter(|(decision, _)| *decision == target)
                 .map_or(0., |(_, at)| crate::feedback::glow(at, now))
         };
+        // Why a control is greyed out, said in its tooltip.
+        let wait = busy.then(|| t("Sortypix is busy: wait a moment"));
+        let no_folder = self.root.is_none().then(|| t("Open a folder first"));
+        let no_photos = wait
+            .or(no_folder)
+            .or(self.photos.is_empty().then(|| t("No photos left to sort")));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             ui.set_min_height(32.);
-            if icons::button(ui, Icon::Folder, &self.shortcut_tip(Action::Open), !busy).clicked()
-            {
+            if icons::button(ui, Icon::Folder, &self.shortcut_tip(Action::Open), wait).clicked() {
                 self.choose(ui.ctx().clone());
             }
             for (icon, action, lit) in [
@@ -37,25 +42,30 @@ impl Gallery {
                     glow(Decision::Reject, self.flash),
                 ),
             ] {
-                if icons::lit_button(
-                    ui,
-                    icon,
-                    &self.shortcut_tip(action),
-                    self.root.is_some(),
-                    lit,
-                )
-                .clicked()
+                if icons::lit_button(ui, icon, &self.shortcut_tip(action), no_folder, lit).clicked()
                 {
                     self.perform(action, ui.ctx());
                 }
+            }
+            let refresh = icons::button(
+                ui,
+                Icon::Refresh,
+                &self.shortcut_tip(Action::Refresh),
+                wait.or(no_folder),
+            );
+            if let Some(d) = &mut self.diagnostic {
+                d.refresh_target = Some(refresh.rect.center());
+            }
+            if refresh.clicked() {
+                self.perform(Action::Refresh, ui.ctx());
             }
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let help = icons::button(
                     ui,
                     Icon::Keyboard,
-                    "Edit shortcuts · Mouse & keyboard",
-                    true,
+                    t("Settings: language, shortcuts, mouse"),
+                    None,
                 );
                 if let Some(d) = &mut self.diagnostic {
                     d.help_target = Some(help.rect.center());
@@ -68,12 +78,7 @@ impl Gallery {
                     (Icon::RejectAll, Action::RejectAll),
                     (Icon::KeepAll, Action::KeepAll),
                 ] {
-                    let response = icons::button(
-                        ui,
-                        icon,
-                        &self.shortcut_tip(action),
-                        !busy && !self.photos.is_empty(),
-                    );
+                    let response = icons::button(ui, icon, &self.shortcut_tip(action), no_photos);
                     if let Some(d) = &mut self.diagnostic {
                         if action == Action::KeepAll {
                             d.keep_all_target = Some(response.rect.center());
@@ -90,7 +95,8 @@ impl Gallery {
                 if response.clicked() {
                     self.settings.swapped = !self.settings.swapped;
                     let [left, right] = crate::mouse::legend(self.settings.swapped);
-                    self.notice = Some((format!("Buttons swapped · {left} · {right}"), now));
+                    self.notice =
+                        Some((format!("{} · {left} · {right}", t("Buttons swapped")), now));
                 }
                 if let Some(d) = &mut self.diagnostic {
                     d.mouse_target = Some(mouse.center());
@@ -101,10 +107,17 @@ impl Gallery {
                     self.settings.swapped,
                 );
                 let [left, right] = crate::mouse::legend(self.settings.swapped);
+                let keys = format!(
+                    "{}\n{}",
+                    self.shortcut_tip(Action::Keep),
+                    self.shortcut_tip(Action::Reject)
+                );
                 response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(format!(
-                        "{left} · {right}\nMiddle / Ctrl+click: reject through\nClick to swap buttons"
+                        "{left} · {right}\n{}\n{keys}\n{}",
+                        crate::mouse::reject_up_to_here(),
+                        t("Click to swap buttons")
                     ));
                 ui.separator();
                 if self.viewer {
@@ -112,7 +125,7 @@ impl Gallery {
                         ui,
                         if self.zoom { Icon::Fit } else { Icon::Zoom },
                         &self.shortcut_tip(Action::Zoom),
-                        true,
+                        None,
                     )
                     .clicked()
                     {
@@ -120,9 +133,10 @@ impl Gallery {
                         self.pan = egui::Vec2::ZERO;
                     }
                 } else {
-                    size_marker(ui, Icon::ThumbLarge);
-                    size_slider(ui, &mut self.settings.thumbnail_size);
-                    size_marker(ui, Icon::ThumbSmall);
+                    let size = &mut self.settings.thumbnail_size;
+                    size_marker(ui, Icon::ThumbLarge, size, 1.);
+                    size_slider(ui, size);
+                    size_marker(ui, Icon::ThumbSmall, size, -1.);
                     #[cfg(feature = "ai")]
                     self.ai_order_menu(ui);
                     #[cfg(not(feature = "ai"))]
@@ -133,7 +147,7 @@ impl Gallery {
                     ui,
                     Icon::Undo,
                     &format!("{} ({})", self.shortcut_tip(Action::Undo), self.undo_count),
-                    !busy && self.undo_count > 0,
+                    wait.or((self.undo_count == 0).then(|| t("Nothing to undo yet"))),
                 );
                 if let Some(badge) = crate::feedback::undo_badge(self.undo_count) {
                     ui.painter().text(
@@ -145,22 +159,22 @@ impl Gallery {
                     );
                 }
                 if undo.clicked() {
-                    self.send(Command::Undo);
+                    self.undo();
                 }
                 #[cfg(feature = "ai")]
                 self.ai_controls(ui, busy);
                 if busy || self.scanning {
                     crate::feedback::slow_spinner(ui).on_hover_text(if self.scanning {
-                        "Checking exact copies…"
+                        t("Checking exact copies…")
                     } else {
-                        "Working…"
+                        t("Working…")
                     });
                 } else if self.viewer {
                     ui.monospace(crate::feedback::position_label(
                         self.selected,
                         self.photos.len(),
                     ))
-                    .on_hover_text("Position among the photos remaining");
+                    .on_hover_text(t("Position among the photos remaining"));
                 } else {
                     #[cfg(feature = "ai")]
                     let count = self
@@ -168,7 +182,7 @@ impl Gallery {
                         .unwrap_or_else(|| photo_count_label(self.photos.len()));
                     #[cfg(not(feature = "ai"))]
                     let count = photo_count_label(self.photos.len());
-                    ui.monospace(count).on_hover_text("Photos remaining");
+                    ui.monospace(count).on_hover_text(t("Photos remaining"));
                 }
                 #[cfg(feature = "ai")]
                 self.ai_search_field(ui);
@@ -181,7 +195,7 @@ impl Gallery {
                             .to_string_lossy()
                             .into_owned()
                     })
-                    .unwrap_or_else(|| "Open a photo folder".into());
+                    .unwrap_or_else(|| t("Open a photo folder").into());
                 // The folder name takes whatever width the controls leave.
                 ui.add_sized(
                     [ui.available_width().max(12.), 32.],
@@ -197,10 +211,39 @@ impl Gallery {
         self.ai_progress_line(ui, _separator.rect);
     }
 }
-fn size_marker(ui: &mut egui::Ui, icon: Icon) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(16., 24.), Sense::hover());
-    icons::paint(ui.painter(), rect, icon, theme::DIM);
-    response.on_hover_text("Thumbnail size · Scroll over the slider to resize");
+
+/// One step of thumbnail size: a click on a size square, a wheel notch.
+const SIZE_STEP: f32 = 1.25;
+/// Wheel distance of one notch, in points (egui's line scroll speed).
+const NOTCH: f32 = 40.;
+/// The thumbnail size after `notches` steps (negative: smaller), within the allowed sizes.
+pub(crate) fn step_size(size: f32, notches: f32) -> f32 {
+    (size * SIZE_STEP.powf(notches)).clamp(
+        sortypix_app::settings::MIN_THUMBNAIL_SIZE,
+        sortypix_app::settings::MAX_THUMBNAIL_SIZE,
+    )
+}
+/// Small or large square beside the size slider: a click takes one step down or up.
+fn size_marker(ui: &mut egui::Ui, icon: Icon, size: &mut f32, direction: f32) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16., 24.), Sense::click());
+    let color = if response.hovered() {
+        theme::BLUE
+    } else {
+        theme::DIM
+    };
+    icons::paint(ui.painter(), rect, icon, color);
+    let tip = if direction > 0. {
+        t("Larger thumbnails")
+    } else {
+        t("Smaller thumbnails")
+    };
+    if response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+        .clicked()
+    {
+        *size = step_size(*size, direction);
+    }
 }
 fn size_slider(ui: &mut egui::Ui, size: &mut f32) -> egui::Response {
     let response = ui
@@ -225,15 +268,14 @@ fn size_slider(ui: &mut egui::Ui, size: &mut f32) -> egui::Response {
             i.smooth_scroll_delta.y = 0.;
             delta
         });
-        *size = (*size * (delta * 0.002).exp()).clamp(
-            sortypix_app::settings::MIN_THUMBNAIL_SIZE,
-            sortypix_app::settings::MAX_THUMBNAIL_SIZE,
-        );
+        if delta != 0. {
+            *size = step_size(*size, delta / NOTCH);
+        }
     }
-    response.on_hover_text("Thumbnail size · Scroll to resize")
+    response.on_hover_text(t("Thumbnail size · Scroll to resize"))
 }
 fn photo_count_label(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "pic" } else { "pics" })
+    tn(count, "{n} photo", "{n} photos")
 }
 /// A menu entry with a check mark when chosen; returns (clicked, centre) for the diagnostics.
 pub(crate) fn menu_entry(
@@ -273,8 +315,8 @@ impl Gallery {
         } else {
             Icon::Ascending
         };
-        let tip = format!("{} · Change the order", current.label());
-        let response = icons::button(ui, icon, &tip, true);
+        let tip = format!("{} · {}", current.label(), t("Change the order"));
+        let response = icons::button(ui, icon, &tip, None);
         self.order_targets.button = Some(response.rect.center());
         let mut entries = Vec::new();
         let mut chosen = None;
@@ -310,9 +352,16 @@ mod tests {
     use super::*;
     #[test]
     fn compact_controls_remain_explicit_and_contrasted() {
-        assert_eq!(photo_count_label(0), "0 pics");
-        assert_eq!(photo_count_label(1), "1 pic");
-        assert_eq!(photo_count_label(2000), "2000 pics");
+        assert_eq!(photo_count_label(0), "0 photos");
+        assert_eq!(photo_count_label(1), "1 photo");
+        assert_eq!(photo_count_label(2000), "2000 photos");
+        // A click or a notch is a visible step; the bounds hold.
+        assert_eq!(step_size(200., 1.), 250.);
+        assert_eq!(step_size(250., -1.), 200.);
+        assert_eq!(
+            step_size(sortypix_app::settings::MAX_THUMBNAIL_SIZE, 1.),
+            sortypix_app::settings::MAX_THUMBNAIL_SIZE
+        );
         let mouse = crate::mouse::visual_size(32.);
         assert_eq!(mouse.y, 32.);
         assert!(mouse.x < 22.);

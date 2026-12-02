@@ -14,6 +14,7 @@ use crate::theme;
 use eframe::egui::{self, Align, Layout, Rect, RichText, Sense, Stroke};
 use sortypix_ai::vocabulary::VOCABULARY;
 use sortypix_core::Decision;
+use sortypix_i18n::{t, tf};
 use std::time::Instant;
 
 /// Widths reserved for the controls, so they never push the folder icons off the bar.
@@ -69,8 +70,9 @@ impl Gallery {
             return;
         }
         if let State::Off(why) = self.ai.state() {
-            ui.label(RichText::new("AI off").color(theme::DIM)).on_hover_text(format!(
-                "The AI model could not start, so there are no suggestions and no search.\nSorting works as usual.\n\n{why}"
+            ui.label(RichText::new(t("AI off")).color(theme::DIM)).on_hover_text(tf(
+                "The AI model could not start, so there are no suggestions and no search.\nSorting works as usual.\n\n{why}",
+                &[("why", &why)],
             ));
             return;
         }
@@ -81,7 +83,11 @@ impl Gallery {
         room -= BUTTON_WIDTH;
         let count = self.ai.marks.suggested.len();
         let button = egui::Button::new(
-            RichText::new(format!("Reject suggested ({})", grouped(count))).color(theme::RED),
+            RichText::new(tf(
+                "Reject suggested ({count})",
+                &[("count", &grouped(count))],
+            ))
+            .color(theme::RED),
         )
         .stroke(Stroke::new(1., theme::RED));
         let response = ui
@@ -90,11 +96,13 @@ impl Gallery {
                 ui.add_enabled(!busy && count > 0, button)
             })
             .inner
-            .on_hover_text("Move the suggested photos to rejected/ · Ctrl+Z puts them back")
+            .on_hover_text(t(
+                "Move the suggested photos to rejected/ · Ctrl+Z puts them back",
+            ))
             .on_disabled_hover_text(if busy {
-                "Working…"
+                t("Working…")
             } else {
-                "No photo is suggested for now"
+                t("No photo is suggested for now")
             });
         self.ai.targets.reject = Some(response.rect.center());
         if response.clicked() {
@@ -122,12 +130,14 @@ impl Gallery {
                 )
             })
             .inner;
-        let tip = "Share of the analysed photos suggested for rejection, lowest scores first, plus the off-topic ones";
+        let tip = t(
+            "Share of the analysed photos suggested for rejection, lowest scores first, plus the off-topic ones",
+        );
         if slider.on_hover_text(tip).changed() {
             prefs::set_suggest_percent(&mut self.settings, percent);
             self.ai_marks_changed();
         }
-        ui.label(RichText::new("Suggest").color(theme::DIM))
+        ui.label(RichText::new(t("Suggest")).color(theme::DIM))
             .on_hover_text(tip);
         self.ai.room.search = room >= SEARCH_WIDTH;
     }
@@ -137,10 +147,12 @@ impl Gallery {
     pub(crate) fn ai_count_label(&self) -> Option<String> {
         let narrowed = self.ai.search.active() || self.ai_show().is_some();
         (narrowed && !self.viewer).then(|| {
-            format!(
-                "{} of {}",
-                grouped(self.photos.len()),
-                grouped(self.ai.total())
+            tf(
+                "{shown} of {total}",
+                &[
+                    ("shown", &grouped(self.photos.len())),
+                    ("total", &grouped(self.ai.total())),
+                ],
             )
         })
     }
@@ -205,7 +217,7 @@ impl Gallery {
                             .id(id)
                             .frame(egui::Frame::NONE)
                             .margin(egui::Margin::ZERO)
-                            .hint_text(RichText::new("Search").color(theme::DIM))
+                            .hint_text(RichText::new(t("Search")).color(theme::DIM))
                             .desired_width(SEARCH_WIDTH - 12. - 16. - 18. - 8.);
                         let response = ui.add(edit);
                         if response.changed() {
@@ -216,11 +228,11 @@ impl Gallery {
                         }
                         self.ai.targets.search = Some(response.rect.center());
                         let tip = if let Some(error) = &self.ai.search.error {
-                            format!("Search failed: {error}")
+                            tf("Search failed: {error}", &[("error", error)])
                         } else if self.ai.search.waiting() {
-                            "Searching…".to_string()
+                            t("Searching…").to_string()
                         } else {
-                            "Find photos by what they show, in English. Tags from the list filter exactly; other words search freely. Separate them with commas (dog, beach, red car). Photos not analysed yet join as they are.".to_string()
+                            t("Find photos by what they show. Tags from the list filter exactly; other words search freely, in English only. Separate them with commas (dog, beach, red car). Photos not analysed yet join as they are.").to_string()
                         };
                         response.on_hover_text(tip);
                         let (clear, clear_response) =
@@ -234,7 +246,7 @@ impl Gallery {
                             cross(ui.painter(), clear, color);
                             self.ai.targets.clear = Some(clear.center());
                             if clear_response
-                                .on_hover_text("Clear the search")
+                                .on_hover_text(t("Clear the search"))
                                 .clicked()
                             {
                                 self.ai.search.clear();
@@ -267,7 +279,7 @@ impl Gallery {
         let Some(w) = VOCABULARY.get(usize::from(word)) else {
             return;
         };
-        self.ai.search.text = complete(&self.ai.search.text, w.name);
+        self.ai.search.text = complete(&self.ai.search.text, sortypix_i18n::tag(w.name));
         self.ai.search.submit();
         let id = egui::Id::new(SEARCH_ID);
         ctx.memory_mut(|m| m.request_focus(id));
@@ -310,7 +322,9 @@ impl Gallery {
                             if response.hovered() {
                                 ui.painter().rect_filled(row, 3, theme::LINE);
                             }
-                            let name = VOCABULARY.get(usize::from(word)).map_or("", |w| w.name);
+                            let name = VOCABULARY
+                                .get(usize::from(word))
+                                .map_or("", |w| sortypix_i18n::tag(w.name));
                             ui.painter().text(
                                 row.left_center() + egui::vec2(6., 0.),
                                 egui::Align2::LEFT_CENTER,
@@ -327,9 +341,11 @@ impl Gallery {
                             );
                             self.ai.targets.completions.push((word, row.center()));
                             let response = if first {
-                                response.on_hover_text("Click, Tab or Enter to filter by this tag. Arrows choose another.")
+                                response.on_hover_text(t(
+                                    "Click, Tab or Enter to filter by this tag. Arrows choose another.",
+                                ))
                             } else {
-                                response.on_hover_text("Click to filter by this tag")
+                                response.on_hover_text(t("Click to filter by this tag"))
                             };
                             if response.clicked() {
                                 picked = Some(word);
@@ -348,7 +364,7 @@ impl Gallery {
         let how = self.ai_arrangement();
         let model = !matches!(self.ai.state(), State::Off(_));
         let current = if how.searching && how.best_match {
-            "Best match"
+            t("Best match")
         } else {
             how.order.label()
         };
@@ -361,13 +377,19 @@ impl Gallery {
         let show = self.ai_show();
         let hidden = prefs::hidden(&self.settings);
         let tip = match show {
-            Some(kind) => format!(
-                "{current}, {} · Change the order or what is shown",
-                filters::show_label(Some(kind)).to_lowercase()
+            Some(kind) => tf(
+                "{order}, {show} · Change the order or what is shown",
+                &[
+                    ("order", &current),
+                    ("show", &filters::show_label(Some(kind)).to_lowercase()),
+                ],
             ),
-            None => format!("{current} · Change the order or what is shown"),
+            None => tf(
+                "{order} · Change the order or what is shown",
+                &[("order", &current)],
+            ),
         };
-        let response = icons::button(ui, icon, &tip, true);
+        let response = icons::button(ui, icon, &tip, None);
         self.ai.targets.order = Some(response.rect.center());
         self.ai.targets.entries.clear();
         self.ai.targets.shows.clear();
@@ -384,7 +406,7 @@ impl Gallery {
             let entry = crate::toolbar::menu_entry;
             let (clicked, at) = entry(
                 ui,
-                "Best match (while searching)",
+                t("Best match (while searching)"),
                 how.searching && how.best_match,
                 how.searching,
             );
@@ -403,7 +425,11 @@ impl Gallery {
                 }
             }
             ui.separator();
-            ui.label(RichText::new("     Show").small().color(theme::DIM));
+            ui.label(
+                RichText::new(format!("     {}", t("Show")))
+                    .small()
+                    .color(theme::DIM),
+            );
             for kind in [
                 None,
                 Some(Kind::Low),
@@ -417,10 +443,13 @@ impl Gallery {
                 }
             }
             ui.separator();
-            ui.label(RichText::new("     Badges").small().color(theme::DIM));
+            ui.label(
+                RichText::new(format!("     {}", t("Badges")))
+                    .small()
+                    .color(theme::DIM),
+            );
             for kind in Kind::ALL {
-                let label = format!("{} badge", kind.label());
-                let (clicked, at) = entry(ui, &label, !hidden.has(kind), model);
+                let (clicked, at) = entry(ui, kind.badge_label(), !hidden.has(kind), model);
                 toggles.push((kind, at));
                 if clicked {
                     toggled = Some(kind);
@@ -473,10 +502,9 @@ impl Gallery {
             egui::pos2(separator.right(), y + 2.),
         );
         ui.interact(band, egui::Id::new("sortypix-ai-progress"), Sense::hover())
-            .on_hover_text(format!(
-                "Analyzing {} / {} pics",
-                grouped(done),
-                grouped(total)
+            .on_hover_text(tf(
+                "Analyzing {done} / {total} pics",
+                &[("done", &grouped(done)), ("total", &grouped(total))],
             ));
     }
 }

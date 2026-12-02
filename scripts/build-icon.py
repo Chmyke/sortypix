@@ -131,14 +131,16 @@ def png_chunk(kind, payload):
     return struct.pack(">I", len(payload)) + body + struct.pack(">I", binascii.crc32(body) & 0xFFFFFFFF)
 
 
-def png_bytes(size):
+def png_bytes(size, margin=0.0):
+    """The icon at `size` pixels, inset by `margin` (a fraction of the side) on every edge."""
     shapes = read_shapes()
     high_size = size * SCALE
     pixels = bytearray(high_size * high_size * 4)
+    span = 1 - 2 * margin
     for pixel_y in range(high_size):
-        y = (pixel_y + 0.5) * 128 / high_size
+        y = ((pixel_y + 0.5) / high_size - margin) * 128 / span
         for pixel_x in range(high_size):
-            x = (pixel_x + 0.5) * 128 / high_size
+            x = ((pixel_x + 0.5) / high_size - margin) * 128 / span
             value = (0, 0, 0, 0)
             for shape in shapes:
                 if covers(x, y, shape):
@@ -180,10 +182,30 @@ def ico_bytes():
     return bytes(directory + payload)
 
 
+# Microsoft Store package images: (file, side in pixels, margin). The unplated taskbar and
+# Start icons fill their square like the .ico; the tile keeps a margin like other Store tiles.
+STORE_IMAGES = [("StoreLogo.png", 50, 0.0), ("StoreLogo.scale-200.png", 100, 0.0),
+                ("Square44x44Logo.png", 44, 0.0), ("Square44x44Logo.scale-200.png", 88, 0.0),
+                ("Square150x150Logo.png", 150, 0.18), ("Square150x150Logo.scale-200.png", 300, 0.18)]
+STORE_IMAGES += [(f"Square44x44Logo.targetsize-{size}{form}.png", size, 0.0)
+                 for size in (16, 24, 32, 48, 256) for form in ("", "_altform-unplated")]
+
+
+def write_store_images(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, size, margin in STORE_IMAGES:
+        (folder / name).write_bytes(png_bytes(size, margin))
+    print(f"WROTE: {len(STORE_IMAGES)} Store images in {folder}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--store", type=Path, help="write the Store package images in this folder")
     args = parser.parse_args()
+    if args.store:
+        write_store_images(args.store)
+        return 0
     expected = {PNG: png_bytes(256), ICO: ico_bytes()}
     if args.check:
         mismatches = [path for path, data in expected.items() if not path.is_file() or path.read_bytes() != data]

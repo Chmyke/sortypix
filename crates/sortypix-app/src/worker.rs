@@ -2,9 +2,10 @@
 use crate::{
     catalog::{PhotoMetadata, PhysicalPhoto, read_metadata},
     duplicates::exact_duplicate_groups,
-    engine::Engine,
+    engine::{Engine, Refreshed},
 };
 use sortypix_core::{Decision, PhotoId};
+use sortypix_i18n::t;
 use std::{
     path::PathBuf,
     sync::{
@@ -15,6 +16,8 @@ use std::{
 };
 pub enum Command {
     Open(PathBuf),
+    /// Lists the open folder again (see [`Engine::refresh`]).
+    Refresh,
     VisibleReady,
     Decide(Vec<PhotoId>, Decision),
     Rotate(PhotoId, bool),
@@ -33,6 +36,12 @@ pub struct Snapshot {
     /// Commands handled so far, every kind counted: the interface knows which of its
     /// gestures this snapshot already shows.
     pub handled: u64,
+    /// Set by the snapshot that answers [`Command::Refresh`], when the folder was listed.
+    pub refreshed: Option<Refreshed>,
+    /// Set by the snapshot that answers a [`Command::Decide`] that moved photos.
+    pub sorted: Option<Decision>,
+    /// Files whose image changed on disk (a turn or its undo): previews must be read again.
+    pub changed: Vec<PathBuf>,
 }
 struct MetadataJob {
     generation: u64,
@@ -88,7 +97,9 @@ fn analyse_duplicates(job: DuplicateJob) -> Result<DuplicateResult, String> {
         error: None,
     };
     if !result.unchanged() {
-        return Err("Files changed during duplicate analysis; no automatic move was made".into());
+        return Err(
+            t("Files changed during the search for exact copies: nothing was moved").into(),
+        );
     }
     Ok(result)
 }
@@ -174,6 +185,8 @@ impl Worker {
                 match received {
                     Ok(command) => {
                         revision += 1;
+                        let mut refreshed = None;
+                        let mut sorted = None;
                         let result = match command {
                             Command::Open(root) => {
                                 let handled = revision;
@@ -188,6 +201,9 @@ impl Worker {
                                         catalog_final: false,
                                         listing: true,
                                         handled,
+                                        refreshed: None,
+                                        sorted: None,
+                                        changed: Vec::new(),
                                     });
                                     wake();
                                 });
@@ -204,16 +220,27 @@ impl Worker {
                                     // Said once at opening; copies cannot be ejected there.
                                     if engine.read_only() {
                                         automatic = false;
-                                        result = Err(crate::engine::READ_ONLY.into());
+                                        result = Err(crate::engine::read_only_message());
                                     }
                                 }
                                 result
                             }
+                            // `automatic` stays as it is: exact copies that arrive are
+                            // ejected like at the opening, never after an undo.
+                            Command::Refresh => engine.refresh().map(|found| {
+                                refreshed = Some(found);
+                            }),
                             Command::VisibleReady => {
                                 visible_ready = true;
                                 Ok(())
                             }
-                            Command::Decide(ids, decision) => engine.decide(&ids, decision),
+                            Command::Decide(ids, decision) => {
+                                let result = engine.decide(&ids, decision);
+                                if engine.moved() > 0 {
+                                    sorted = Some(decision);
+                                }
+                                result
+                            }
                             Command::Rotate(id, clockwise) => engine.rotate(id, clockwise),
                             Command::Undo => {
                                 automatic = false;
@@ -224,16 +251,17 @@ impl Worker {
                         if automatic && catalog_final && visible_ready {
                             needs_job = true;
                         }
-                        if events
-                            .send(snapshot(
-                                &engine,
-                                result.err(),
-                                scanning || needs_job,
-                                catalog_final,
-                                revision,
-                            ))
-                            .is_err()
-                        {
+                        let mut state = snapshot(
+                            &engine,
+                            result.err(),
+                            scanning || needs_job,
+                            catalog_final,
+                            revision,
+                        );
+                        state.refreshed = refreshed;
+                        state.sorted = sorted;
+                        state.changed = engine.take_changed();
+                        if events.send(state).is_err() {
                             break;
                         }
                         wake();
@@ -326,6 +354,9 @@ fn snapshot(
         catalog_final,
         listing: false,
         handled,
+        refreshed: None,
+        sorted: None,
+        changed: Vec::new(),
     }
 }
 
@@ -444,8 +475,8 @@ mod tests {
     #[test]
     fn commands_and_undo_continue_while_analysis_waits_and_stale_results_do_not_move() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.jpg"), b"same").unwrap();
-        std::fs::write(dir.path().join("a-copy.jpg"), b"same").unwrap();
+        std::fs::write(dir.path().join("a.webp"), b"same").unwrap();
+        std::fs::write(dir.path().join("a-copy.webp"), b"same").unwrap();
         let (started, waiting) = mpsc::channel();
         let (release, gate) = mpsc::channel();
         let worker = Worker::start_with_analysis(Arc::new(|| {}), move |job| {
@@ -485,6 +516,46 @@ mod tests {
             assert!(state.error.is_none());
         }
         assert!(!dir.path().join("rejected").exists());
+    }
+
+    #[test]
+    fn refresh_ejects_copies_that_arrive_but_never_after_an_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.jpg"), b"same").unwrap();
+        let worker = Worker::start(Arc::new(|| {}));
+        let next = || worker.events.recv_timeout(Duration::from_secs(2)).unwrap();
+        let refresh = || {
+            worker.commands.send(Command::Refresh).unwrap();
+            loop {
+                if let Some(refreshed) = next().refreshed {
+                    break refreshed;
+                }
+            }
+        };
+        worker
+            .commands
+            .send(Command::Open(dir.path().to_owned()))
+            .unwrap();
+        while !next().catalog_final {}
+        worker.commands.send(Command::VisibleReady).unwrap();
+        while next().duplicates_scanning {}
+        std::fs::write(dir.path().join("a-copy.jpg"), b"same").unwrap();
+        assert_eq!(refresh().added, 1);
+        assert_eq!(next().photos.len(), 1, "the copy is ejected");
+        assert!(dir.path().join("rejected/a-copy.jpg").exists());
+        worker.commands.send(Command::Undo).unwrap();
+        assert_eq!(next().photos.len(), 2);
+        let again = refresh();
+        assert_eq!((again.added, again.removed), (0, 0));
+        assert!(again.read.is_empty(), "back as it was: {:?}", again.read);
+        assert!(
+            worker
+                .events
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "the copy taken back stays"
+        );
+        assert!(dir.path().join("a-copy.jpg").exists());
     }
 
     #[test]

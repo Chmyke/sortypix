@@ -4,9 +4,12 @@
 //! INVARIANTS: Never waits on the model: an embedding is asked once per settled text and read
 //! with `try_recv`. An answer for words no longer in the field is dropped. The field reads like a
 //! prompt: comma-separated terms; a term that is a word of the vocabulary filters by that tag
-//! ("dog, beach": dogs on a beach), the other terms together are one free search.
-use sortypix_ai::vocabulary;
+//! ("dog, beach": dogs on a beach), the other terms together are one free search. Tags are
+//! typed and offered in the interface's language (English names still work); free words go to
+//! the text model, which reads English only.
+use sortypix_ai::vocabulary::{self, VOCABULARY};
 use sortypix_ai::{AiError, Embedding};
+use sortypix_i18n::{Lang, in_lang};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -16,12 +19,18 @@ pub(crate) const SETTLE: Duration = Duration::from_millis(300);
 type Answer = Receiver<Result<Embedding, AiError>>;
 
 /// The terms of `text`: tags (vocabulary indices, each once, in typed order) and the free words
-/// left (joined by ", ", empty when every term is a tag).
+/// left (joined by ", ", empty when every term is a tag). A tag is typed by its name in the
+/// interface's language or in English.
 pub(crate) fn terms(text: &str) -> (Vec<u16>, String) {
+    terms_in(sortypix_i18n::current(), text)
+}
+
+/// [`terms`] with tag names in `lang`.
+pub(crate) fn terms_in(lang: Lang, text: &str) -> (Vec<u16>, String) {
     let mut tags = Vec::new();
     let mut free = Vec::new();
     for term in text.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-        match vocabulary::find(term) {
+        match find_in(lang, term) {
             Some(i) => {
                 let i = i as u16;
                 if !tags.contains(&i) {
@@ -34,12 +43,22 @@ pub(crate) fn terms(text: &str) -> (Vec<u16>, String) {
     (tags, free.join(", "))
 }
 
+/// The word whose name in `lang` or in English is `term` (case-insensitive).
+fn find_in(lang: Lang, term: &str) -> Option<usize> {
+    vocabulary::find(term).or_else(|| {
+        let term = term.trim().to_lowercase();
+        VOCABULARY
+            .iter()
+            .position(|w| in_lang(lang, w.name).to_lowercase() == term)
+    })
+}
+
 /// The term being typed: what follows the last comma, trimmed at the start.
 pub(crate) fn last_term(text: &str) -> &str {
     text.rsplit(',').next().unwrap_or("").trim_start()
 }
 
-/// `text` with its last term replaced by the word `name`, ready for the next term.
+/// `text` with its last term replaced by the word `name` (as shown), ready for the next term.
 pub(crate) fn complete(text: &str, name: &str) -> String {
     let head = match text.rfind(',') {
         Some(at) => format!("{}, ", text[..at].trim_end()),
@@ -49,17 +68,28 @@ pub(crate) fn complete(text: &str, name: &str) -> String {
 }
 
 /// Words to offer for the `term` being typed: present in the folder (`counts`, photos per word),
-/// not already `asked`; those whose name starts with the term, then those with a later word that
-/// does ("hair" offers "long hair"); most frequent first, then vocabulary order. Every present
-/// word when the term is empty. At most `limit`.
+/// not already `asked`; those whose name (in the interface's language) starts with the term,
+/// then those with a later word that does ("hair" offers "long hair"); most frequent first, then
+/// vocabulary order. Every present word when the term is empty. At most `limit`.
 pub(crate) fn completions(
     term: &str,
     counts: &[usize],
     asked: &[u16],
     limit: usize,
 ) -> Vec<(u16, usize)> {
+    completions_in(sortypix_i18n::current(), term, counts, asked, limit)
+}
+
+/// [`completions`] with tag names in `lang`.
+pub(crate) fn completions_in(
+    lang: Lang,
+    term: &str,
+    counts: &[usize],
+    asked: &[u16],
+    limit: usize,
+) -> Vec<(u16, usize)> {
     let term = term.trim().to_lowercase();
-    let mut out: Vec<(bool, u16, usize)> = vocabulary::VOCABULARY
+    let mut out: Vec<(bool, u16, usize)> = VOCABULARY
         .iter()
         .enumerate()
         .filter_map(|(i, word)| {
@@ -68,12 +98,9 @@ pub(crate) fn completions(
             if count == 0 || asked.contains(&i) {
                 return None;
             }
-            let first = word.name.starts_with(&term);
-            let later = word
-                .name
-                .split(' ')
-                .skip(1)
-                .any(|part| part.starts_with(&term));
+            let name = in_lang(lang, word.name).to_lowercase();
+            let first = name.starts_with(&term);
+            let later = name.split(' ').skip(1).any(|part| part.starts_with(&term));
             (first || later).then_some((!first, i, count))
         })
         .collect();
@@ -426,5 +453,67 @@ mod tests {
         assert_eq!(complete("dog, be", "beach"), "dog, beach, ");
         assert_eq!(complete("be", "beach"), "beach, ");
         assert_eq!(complete("", "beach"), "beach, ");
+    }
+
+    /// Every French-language check of the crate lives here, without touching the global language
+    /// (tests run in parallel and the others read English).
+    #[test]
+    fn tags_are_typed_and_offered_in_french() {
+        let fr = Lang::Fr;
+        assert_eq!(
+            terms_in(fr, "Chien, plage, red car"),
+            (vec![word("dog"), word("beach")], "red car".into())
+        );
+        // English names still work, and a French name is not a free word.
+        assert_eq!(
+            terms_in(fr, "dog, cheveux longs"),
+            (vec![word("dog"), word("long hair")], String::new())
+        );
+        let mut counts = vec![0; VOCABULARY.len()];
+        counts[word("long hair") as usize] = 4;
+        counts[word("short hair") as usize] = 2;
+        counts[word("horse") as usize] = 1;
+        counts[word("dog") as usize] = 7;
+        // "che": names starting so (cheval, cheveux ...), by count.
+        assert_eq!(
+            completions_in(fr, "che", &counts, &[], 10),
+            [
+                (word("long hair"), 4),
+                (word("short hair"), 2),
+                (word("horse"), 1)
+            ]
+        );
+        // A later word of the French name: "longs" offers "cheveux longs".
+        assert_eq!(
+            completions_in(fr, "longs", &counts, &[], 10),
+            [(word("long hair"), 4)]
+        );
+        assert_eq!(
+            complete("chien, che", in_lang(fr, "long hair")),
+            "chien, cheveux longs, "
+        );
+    }
+
+    #[test]
+    fn every_word_has_a_unique_french_name() {
+        let tags = sortypix_i18n::tags(Lang::Fr);
+        let english: Vec<&str> = VOCABULARY.iter().map(|w| w.name).collect();
+        let listed: Vec<&str> = tags.iter().map(|(en, _)| *en).collect();
+        assert_eq!(
+            listed, english,
+            "one French name per word, in vocabulary order"
+        );
+        let mut seen = std::collections::HashSet::new();
+        for (en, fr) in tags {
+            let name = fr.to_lowercase();
+            assert!(seen.insert(name.clone()), "French name used twice: {fr}");
+            assert_eq!(*fr, name.trim(), "lower case, trimmed: {fr}");
+            assert!(!fr.contains(','), "a comma splits the search: {fr}");
+            // Never another English word: typed, it would find the wrong tag.
+            assert!(
+                vocabulary::find(fr).is_none_or(|i| VOCABULARY[i].name == *en),
+                "{fr} is another English word"
+            );
+        }
     }
 }

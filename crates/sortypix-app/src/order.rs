@@ -4,6 +4,7 @@
 //! INVARIANTS: `arrange` returns every index once; ties keep capture order, so the result is
 //! the same on every run.
 use crate::catalog::PhysicalPhoto;
+use sortypix_i18n::t;
 use std::cmp::Ordering;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -29,11 +30,11 @@ impl FileOrder {
 
     pub fn label(self) -> &'static str {
         match self {
-            FileOrder::Oldest => "Oldest first",
-            FileOrder::Newest => "Newest first",
-            FileOrder::Name => "By name",
-            FileOrder::Largest => "Largest first",
-            FileOrder::Smallest => "Smallest first",
+            FileOrder::Oldest => t("Oldest first"),
+            FileOrder::Newest => t("Newest first"),
+            FileOrder::Name => t("By name"),
+            FileOrder::Largest => t("Largest first"),
+            FileOrder::Smallest => t("Smallest first"),
         }
     }
 

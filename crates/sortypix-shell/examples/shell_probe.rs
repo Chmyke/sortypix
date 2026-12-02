@@ -50,7 +50,9 @@ mod probe {
             let title = command.GetTitle(None)?;
             let title_string = title.to_string()?;
             CoTaskMemFree(Some(title.0.cast()));
-            if title_string != "Open with Sortypix" {
+            // The label follows the installer's or the system's language.
+            if title_string != sortypix_i18n::in_lang(sortypix_i18n::detect(), "Open with Sortypix")
+            {
                 return Err("Unexpected menu label".into());
             }
             let item: IShellItem =

@@ -8,6 +8,7 @@ pub mod embedded;
 pub mod engine;
 pub mod metadata;
 pub mod order;
+pub mod rotation;
 pub mod settings;
 #[cfg(windows)]
 pub mod shell_thumbnail;

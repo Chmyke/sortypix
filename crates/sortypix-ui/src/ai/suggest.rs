@@ -7,6 +7,7 @@ use super::filters::{Kind, Kinds};
 use super::view::Facts;
 use sortypix_ai::OFF_TOPIC_Z;
 use sortypix_core::PhotoId;
+use sortypix_i18n::{t, tf};
 use std::collections::{HashMap, HashSet};
 
 /// Slider of the toolbar: share of the analysed photos suggested, by lowest score.
@@ -65,7 +66,11 @@ pub(crate) struct Marks {
 }
 
 /// What the score measures, under every place it shows (badge, card, legend).
-pub(crate) const SCORE_TIP: &str = "Visual appeal: the LAION aesthetic score (about 1 to 10) rates light, colour and composition as people online rated photos. It does not know what the photo shows or what matters to you.";
+pub(crate) fn score_tip() -> &'static str {
+    t(
+        "Visual appeal: the LAION aesthetic score (about 1 to 10) rates light, colour and composition as people online rated photos. It does not know what the photo shows or what matters to you.",
+    )
+}
 
 /// Where a score stands among the analysed photos of the folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,20 +149,28 @@ pub(crate) fn suggest(shown: &[(PhotoId, Facts)], percent: u32, burst_suggest: b
         let burst_suggested = burst_suggest && better.is_some();
         let mut tip = Vec::new();
         if off_topic {
-            tip.push("Off-topic: unlike the rest of the folder".to_string());
+            tip.push(t("Off-topic: unlike the rest of the folder").to_string());
         }
         if low.contains(&i)
             && let Some(score) = facts.score
         {
-            tip.push(format!(
-                "Bottom {}% of this folder for visual appeal (score {score:.1})",
-                bottom(score)
+            tip.push(tf(
+                "Bottom {percent}% of this folder for visual appeal (score {score})",
+                &[
+                    ("percent", &bottom(score)),
+                    ("score", &format!("{score:.1}")),
+                ],
             ));
         }
         if let Some(burst) = facts.burst {
             tip.push(match better {
-                Some(_) if burst_suggest => "Burst: another shot of it scores higher".to_string(),
-                _ => format!("Burst: one of {} similar shots taken together", burst.size),
+                Some(_) if burst_suggest => {
+                    t("Burst: another shot of it scores higher").to_string()
+                }
+                _ => tf(
+                    "Burst: one of {count} similar shots taken together",
+                    &[("count", &burst.size)],
+                ),
             });
         }
         let is_low = low.contains(&i);

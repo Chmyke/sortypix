@@ -24,7 +24,7 @@ foreach ($mode in @(@('--diagnostic', $screens, $photos), @('--benchmark', $benc
     while (-not $process.WaitForExit(100)) {
         $process.Refresh()
         if (-not $process.HasExited) { $peakBytes = [Math]::Max($peakBytes, $process.PeakWorkingSet64) }
-        if ($timer.Elapsed.TotalSeconds -gt 55) { Stop-Process -Id $process.Id; throw 'UI diagnostic timeout' }
+        if ($timer.Elapsed.TotalSeconds -gt 65) { Stop-Process -Id $process.Id; throw 'UI diagnostic timeout' }
     }
     if ($process.ExitCode -ne 0) { throw "UI exited with $($process.ExitCode)" }
     $failure = Join-Path $mode[1] 'FAIL.txt'
