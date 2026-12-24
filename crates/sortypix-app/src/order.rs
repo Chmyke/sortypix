@@ -1,4 +1,4 @@
-//! ROLE: The file orders both editions offer: capture date, name, size. Pure, no egui.
+//! ROLE: The file orders: capture date, name, size. Pure, no egui.
 //! OWNER: Settings.order persists the choice; the grid applies it to the worker's catalog,
 //! which is always in capture order.
 //! INVARIANTS: `arrange` returns every index once; ties keep capture order, so the result is

@@ -36,7 +36,6 @@ impl Gallery {
         if self.busy || self.shortcut_editor.open {
             return;
         }
-        #[cfg(feature = "ai")]
         if self.ai_typing(ctx) {
             return;
         }
@@ -86,6 +85,12 @@ impl Gallery {
                     Decision::Reject
                 },
             ),
+            Action::Keep if self.viewer && self.scene().len() > 1 => self.settle_on(self.selected),
+            Action::Reject if self.comparing() => self.settle_marked(),
+            // Nothing is decided on a series before its photos are seen, side by side.
+            Action::Keep | Action::Reject if !self.viewer && self.scene().len() > 1 => {
+                self.compare_from_grid()
+            }
             Action::Keep | Action::Reject | Action::RotateRight | Action::RotateLeft => {
                 if let Some(id) = self.current_id() {
                     match action {
@@ -98,20 +103,21 @@ impl Gallery {
                 }
             }
             Action::Collapse => {
-                #[cfg(feature = "ai")]
-                {
-                    self.ai.card = None;
+                self.ai.card = None;
+                if self.viewer && self.compare.solo && self.scene().len() > 1 {
+                    self.compare.solo = false;
+                    self.zoom = false;
+                } else {
+                    self.leave_viewer();
                 }
-                self.viewer = false;
-                self.grid_scroll_to_focus = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
-            Action::Expand if !self.photos.is_empty() => {
-                self.viewer = true;
+            // In a series: the outlined photo alone, then back side by side.
+            Action::Expand if self.viewer && self.scene().len() > 1 => {
+                self.compare.solo = !self.compare.solo;
                 self.zoom = false;
                 self.pan = egui::Vec2::ZERO;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
             }
+            Action::Expand if !self.photos.is_empty() && !self.viewer => self.enter_viewer(),
             Action::Zoom if self.viewer => {
                 self.zoom = !self.zoom;
                 self.pan = egui::Vec2::ZERO;
@@ -120,16 +126,34 @@ impl Gallery {
                 if self.viewer && matches!(action, Action::Down | Action::Up) {
                     return;
                 }
-                self.selected = match action {
-                    Action::Down => self.layout.vertical(self.selected, true),
-                    Action::Up => self.layout.vertical(self.selected, false),
-                    Action::Next => (self.selected + 1).min(self.photos.len().saturating_sub(1)),
-                    _ => self.selected.saturating_sub(1),
-                };
+                let last = self.photos.len().saturating_sub(1);
+                if self.viewer {
+                    let to = match action {
+                        Action::Next => (self.selected + 1).min(last),
+                        _ => self.selected.saturating_sub(1),
+                    };
+                    if self.scene().contains(&to) {
+                        self.outline(to);
+                    } else {
+                        self.selected = to;
+                        self.compare.solo = false;
+                    }
+                } else {
+                    let at = crate::scenes::scene_at(&self.scenes, self.selected);
+                    let to = match action {
+                        Action::Down => self.layout.vertical(at, true),
+                        Action::Up => self.layout.vertical(at, false),
+                        Action::Next => at + 1,
+                        _ => at.saturating_sub(1),
+                    };
+                    if let Some(scene) = self.scenes.get(to) {
+                        self.selected = scene.start;
+                    }
+                }
                 self.pan = egui::Vec2::ZERO;
                 self.grid_scroll_to_focus = true;
             }
-            #[cfg(feature = "ai")]
+            Action::GroupSeries => self.toggle_series(),
             Action::PhotoCard => self.ai_card_shortcut(),
             _ => {}
         }

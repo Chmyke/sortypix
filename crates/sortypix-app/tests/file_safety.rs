@@ -36,6 +36,12 @@ fn fixtures(root: &Path) {
         fs::write(root.join(name), bytes).expect("fixture");
     }
 }
+fn all(
+    photos: &[sortypix_app::catalog::PhysicalPhoto],
+    decision: Decision,
+) -> Vec<(sortypix_app::catalog::PhysicalPhoto, Decision)> {
+    photos.iter().map(|p| (p.clone(), decision)).collect()
+}
 #[test]
 fn pair_collisions_and_other_folder_undo_restore_all_bytes() {
     let a = tempfile::tempdir().expect("a");
@@ -52,7 +58,7 @@ fn pair_collisions_and_other_folder_undo_restore_all_bytes() {
     let mut store = Storage::default();
     assert!(
         store
-            .apply(std::slice::from_ref(pair), Decision::Keep)
+            .apply(&[(pair.clone(), Decision::Keep)])
             .errors
             .is_empty()
     );
@@ -60,7 +66,7 @@ fn pair_collisions_and_other_folder_undo_restore_all_bytes() {
     assert!(a.path().join("keep/été photo_1.JPG").exists());
     assert!(
         store
-            .apply(&scan(b.path()).expect("scan"), Decision::Reject)
+            .apply(&all(&scan(b.path()).expect("scan"), Decision::Reject))
             .errors
             .is_empty()
     );
@@ -78,7 +84,7 @@ fn undo_conflict_is_retained_and_never_overwrites() {
     let mut store = Storage::default();
     assert!(
         store
-            .apply(&scan(dir.path()).expect("scan"), Decision::Reject)
+            .apply(&all(&scan(dir.path()).expect("scan"), Decision::Reject))
             .errors
             .is_empty()
     );
@@ -123,7 +129,7 @@ fn failed_pair_and_failed_rollback_keep_recoverable_journal() {
         });
         assert!(
             !store
-                .apply(std::slice::from_ref(pair), Decision::Reject)
+                .apply(&[(pair.clone(), Decision::Reject)])
                 .errors
                 .is_empty()
         );
@@ -180,7 +186,7 @@ fn a_move_reported_but_not_done_is_not_counted_and_the_pair_comes_back() {
         lie_at: 2,
         truncate: false,
     });
-    let report = store.apply(std::slice::from_ref(pair), Decision::Keep);
+    let report = store.apply(&[(pair.clone(), Decision::Keep)]);
     assert!(report.completed.is_empty());
     assert!(
         report.errors[0].contains("did not reach"),
@@ -200,7 +206,7 @@ fn a_truncated_move_is_reported_and_taken_back() {
         lie_at: 1,
         truncate: true,
     });
-    let report = store.apply(&photos, Decision::Reject);
+    let report = store.apply(&all(&photos, Decision::Reject));
     assert!(report.completed.is_empty());
     assert!(
         report.errors[0].contains("bytes instead of 11"),
@@ -220,7 +226,7 @@ fn names_differing_only_by_case_never_replace_each_other() {
     fs::write(dir.path().join("img_1.jpg"), "new").expect("new");
     let photos = scan(dir.path()).expect("scan");
     let mut store = Storage::default();
-    assert!(store.apply(&photos, Decision::Keep).errors.is_empty());
+    assert!(store.apply(&all(&photos, Decision::Keep)).errors.is_empty());
     let kept: Vec<Vec<u8>> = snapshot(&dir.path().join("keep")).into_values().collect();
     assert_eq!(kept.len(), 2);
     assert!(kept.contains(&b"kept before".to_vec()) && kept.contains(&b"new".to_vec()));
@@ -229,4 +235,52 @@ fn names_differing_only_by_case_never_replace_each_other() {
         fs::read(dir.path().join("img_1.jpg")).expect("back"),
         b"new"
     );
+}
+/// The gesture of the series view: whatever fails in the middle, no byte is lost and one Undo
+/// puts everything back.
+#[test]
+fn keeping_one_photo_and_rejecting_the_others_is_one_reversible_gesture() {
+    for lie_at in 0..=4 {
+        let dir = tempfile::tempdir().expect("dir");
+        for n in 0..4 {
+            fs::write(dir.path().join(format!("{n}.jpg")), format!("take {n}")).expect("photo");
+        }
+        fs::create_dir(dir.path().join("rejected")).expect("rejected");
+        fs::write(dir.path().join("rejected/2.jpg"), "rejected before").expect("collision");
+        let before = snapshot(dir.path());
+        let choices: Vec<_> = scan(dir.path())
+            .expect("scan")
+            .into_iter()
+            .map(|photo| {
+                let keep = photo.members[0].ends_with("1.jpg");
+                let decision = if keep {
+                    Decision::Keep
+                } else {
+                    Decision::Reject
+                };
+                (photo, decision)
+            })
+            .collect();
+        let mut store = Storage::new(LyingFiles {
+            calls: 0,
+            lie_at,
+            truncate: false,
+        });
+        let report = store.apply(&choices);
+        if lie_at == 0 {
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            assert_eq!(report.completed.len(), 4);
+            assert!(dir.path().join("keep/1.jpg").exists());
+            assert!(!dir.path().join("rejected/1.jpg").exists());
+            let was = fs::read(dir.path().join("rejected/2.jpg")).expect("still there");
+            assert_eq!(was, b"rejected before");
+            assert!(dir.path().join("rejected/2_1.jpg").exists());
+        } else {
+            assert_eq!(report.errors.len(), 1);
+            assert_eq!(report.completed.len(), lie_at - 1);
+        }
+        assert!(store.undo().errors.is_empty());
+        assert_eq!(snapshot(dir.path()), before, "failure at move {lie_at}");
+        assert_eq!(store.undo_count(), 0);
+    }
 }

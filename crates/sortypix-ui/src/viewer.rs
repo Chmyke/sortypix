@@ -9,9 +9,13 @@ use sortypix_core::Decision;
 use sortypix_i18n::t;
 impl Gallery {
     pub(crate) fn viewer(&mut self, ui: &mut egui::Ui) {
+        if self.comparing() {
+            return self.compare_view(ui);
+        }
         let Some(photo) = self.photos.get(self.selected).cloned() else {
             return;
         };
+        let scene = self.scene();
         let turns = self.turns[self.selected];
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let pixels_per_point = ui.ctx().pixels_per_point();
@@ -116,11 +120,18 @@ impl Gallery {
             .on_hover_text(self.shortcut_tip(crate::shortcuts::Action::Collapse))
             .clicked()
         {
-            self.viewer = false;
-            self.grid_scroll_to_focus = true;
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            self.perform(crate::shortcuts::Action::Collapse, ui.ctx());
             return;
+        }
+        // One photo of a series, looked at alone.
+        if scene.len() > 1 {
+            let place = format!("{} / {}", self.selected - scene.start + 1, scene.len());
+            crate::compare::chip(
+                ui,
+                rect.shrink2(egui::vec2(48., 0.)),
+                &place,
+                crate::theme::TEXT,
+            );
         }
         if !self.busy
             && !self.shortcut_editor.open
@@ -135,34 +146,38 @@ impl Gallery {
                 response.middle_clicked(),
                 response.dragged(),
             ) {
+                Some(UiCommand::Decide(_, Decision::Keep)) if scene.len() > 1 => {
+                    self.settle_on(self.selected)
+                }
                 Some(UiCommand::Decide(id, decision)) => self.decide(vec![id], decision),
                 Some(UiCommand::RejectThrough(_)) => self.decide(
-                    self.photos[..=self.selected].iter().map(|p| p.id).collect(),
+                    self.photos[..scene.end].iter().map(|p| p.id).collect(),
                     Decision::Reject,
                 ),
                 None => {}
             }
         }
-        // A decision shows the next photo: the one after it comes second, the previous last.
-        let ahead = [
-            self.selected + 1,
-            self.selected + 2,
-            self.selected.saturating_sub(1),
-        ];
-        for (n, index) in ahead.into_iter().enumerate() {
-            if let Some(next) = self.photos.get(index) {
-                let edge = view_edge(next, self.turns[index], rect.size(), pixels_per_point);
-                if n == 1 && !textures::preload_second_ahead(edge) {
-                    continue;
-                }
-                self.textures.immediate(next.display_source(false), edge);
-            }
+        self.preload_around(rect, ui);
+    }
+}
+
+impl Gallery {
+    /// A decision shows the next scene: the one after it comes second, the previous last.
+    pub(crate) fn preload_around(&mut self, bounds: Rect, ui: &egui::Ui) {
+        let at = crate::scenes::scene_at(&self.scenes, self.selected);
+        self.preload_scene(at + 1, bounds, ui);
+        let screen = textures::thumbnail_edge(bounds.size(), ui.ctx().pixels_per_point());
+        if textures::preload_second_ahead(screen) {
+            self.preload_scene(at + 2, bounds, ui);
+        }
+        if at > 0 {
+            self.preload_scene(at - 1, bounds, ui);
         }
     }
 }
 
 /// Bucket for `photo` fitted to `bounds`, from its catalog proportions.
-fn view_edge(
+pub(crate) fn view_edge(
     photo: &sortypix_app::catalog::PhysicalPhoto,
     turns: u8,
     bounds: egui::Vec2,
@@ -173,7 +188,7 @@ fn view_edge(
 }
 
 /// Permanent corner control of the full-screen view; never sorts the photo.
-fn corner_button(
+pub(crate) fn corner_button(
     ui: &mut egui::Ui,
     rect: Rect,
     salt: (&str, u64),

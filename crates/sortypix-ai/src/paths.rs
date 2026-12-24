@@ -37,3 +37,22 @@ fn cache_root() -> PathBuf {
             .join("sortypix")
     }
 }
+
+/// The folder of the installed models, if any: `$SORTYPIX_AI_DIR/models` when the variable is
+/// set (and nothing else then), `models/` beside the executable, the AI pack (or the separate
+/// Sortypix AI of versions before 0.5, whose models are the same), else the ai-dev folder.
+pub fn installed_models() -> Option<PathBuf> {
+    let complete = |dir: &PathBuf| dir.join("visual-int8.onnx").is_file();
+    if std::env::var_os("SORTYPIX_AI_DIR").is_some_and(|root| !root.is_empty()) {
+        return Some(models_dir()).filter(complete);
+    }
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("models")));
+    let pack = std::env::var_os("LOCALAPPDATA")
+        .map(|local| PathBuf::from(local).join("Programs/Sortypix AI/models"));
+    [beside, pack, Some(models_dir())]
+        .into_iter()
+        .flatten()
+        .find(complete)
+}

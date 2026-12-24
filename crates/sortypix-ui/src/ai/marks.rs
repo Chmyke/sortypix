@@ -1,5 +1,5 @@
-//! ROLE: Sortypix AI only. Paints a photo's mark on the grid (design board, point 1 A1).
-//! OWNER: `Gallery::grid` calls [`paint`] for each visible cell, behind `cfg(feature = "ai")`.
+//! ROLE: With the AI models only. Paints a photo's mark on the grid (design board, point 1 A1).
+//! OWNER: `Gallery::grid` calls [`paint`] for each visible cell.
 //! INVARIANTS: Paints over the photo only: dashed red outline for a suggested photo, a badge in
 //! the top right corner (the corner controls sit at the bottom). A click on the badge opens the
 //! photo card; any other click on the photo stays the grid's.
@@ -11,11 +11,6 @@ use sortypix_i18n::{t, tf};
 
 /// Badge background: black at 78 %, as on the board.
 pub(crate) const BADGE_FILL: Color32 = Color32::from_black_alpha(199);
-/// Outline of the photos of the burst shown in the open card.
-const SIBLING: Stroke = Stroke {
-    width: 2.,
-    color: theme::TEXT,
-};
 
 /// Text and colour of a badge.
 pub(crate) fn badge_text(badge: Badge) -> (String, Color32) {
@@ -25,14 +20,7 @@ pub(crate) fn badge_text(badge: Badge) -> (String, Color32) {
             theme::RED,
         ),
         Badge::OffTopic => (t("Off-topic").to_string(), theme::AMBER),
-        Badge::Burst => (t("Burst").to_string(), theme::DIM),
     }
-}
-
-/// Outlines a photo of the burst the card shows (inside the selection outline).
-pub(crate) fn sibling(ui: &egui::Ui, rect: Rect) {
-    ui.painter()
-        .rect_stroke(rect.shrink(3.), 6, SIBLING, egui::StrokeKind::Inside);
 }
 
 /// Paints `mark` over the cell `rect` (badges of `hidden` kinds left out). Returns the badge's

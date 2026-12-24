@@ -229,10 +229,10 @@ fn analyzer_embeds_a_folder_like_the_engine_and_caches_it() {
     for n in 1..=8 {
         let path = work.path().join(format!("orientation-{n}.jpg"));
         std::fs::copy(fixtures.join(format!("orientation-{n}.jpg")), &path).unwrap();
-        photos.push((path.clone(), sortypix_app::metadata::capture_time(&path)));
+        photos.push(path);
     }
     std::fs::write(work.path().join("broken.jpg"), b"not a jpeg").unwrap();
-    photos.push((work.path().join("broken.jpg"), None));
+    photos.push(work.path().join("broken.jpg"));
     let decode: sortypix_ai::service::Decoder = std::sync::Arc::new(|path: &Path| {
         let image = sortypix_app::decode::decode(path, Some(DECODE_EDGE)).ok()?;
         Some((image.rgba, image.width, image.height))
@@ -261,7 +261,7 @@ fn analyzer_embeds_a_folder_like_the_engine_and_caches_it() {
     assert_eq!(analyzer.results().failed, 1);
     // The service gives what the engine gives on the same decode.
     let engine = Engine::load(&dir, Precision::Int8, 2).unwrap();
-    for (path, _) in &photos[..8] {
+    for path in &photos[..8] {
         let image = sortypix_app::decode::decode(path, Some(DECODE_EDGE)).unwrap();
         let input = preprocess(&image.rgba, image.width, image.height).unwrap();
         let direct = engine.embed_images(&[input]).unwrap()[0];

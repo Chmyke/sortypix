@@ -24,12 +24,12 @@ pub enum Action {
     OpenRejected,
     OpenSource,
     Refresh,
-    /// Sortypix AI: the details card of the hovered or selected photo.
-    #[cfg(feature = "ai")]
+    /// Photos of one scene together, or each on its own.
+    GroupSeries,
+    /// With the AI models: the details card of the hovered or selected photo.
     PhotoCard,
 }
-/// Actions of the edition: Sortypix AI adds its photo card.
-const COUNT: usize = 19 + cfg!(feature = "ai") as usize;
+const COUNT: usize = 21;
 impl Action {
     pub const ALL: [Self; COUNT] = [
         Self::Keep,
@@ -51,7 +51,7 @@ impl Action {
         Self::OpenRejected,
         Self::OpenSource,
         Self::Refresh,
-        #[cfg(feature = "ai")]
+        Self::GroupSeries,
         Self::PhotoCard,
     ];
     pub fn id(self) -> &'static str {
@@ -75,7 +75,7 @@ impl Action {
             Self::OpenRejected => "open_rejected",
             Self::OpenSource => "open_source",
             Self::Refresh => "refresh",
-            #[cfg(feature = "ai")]
+            Self::GroupSeries => "group_series",
             Self::PhotoCard => "photo_card",
         }
     }
@@ -106,7 +106,7 @@ impl Action {
                 }
             }
             Self::Refresh => t("Refresh folder"),
-            #[cfg(feature = "ai")]
+            Self::GroupSeries => t("Group similar shots"),
             Self::PhotoCard => t("Photo details"),
         }
     }
@@ -121,7 +121,7 @@ impl Action {
             Self::Next => "ArrowRight",
             Self::Previous => "ArrowLeft",
             Self::Refresh => "F5",
-            #[cfg(feature = "ai")]
+            Self::GroupSeries => "G",
             Self::PhotoCard => "I",
             _ => "",
         };
@@ -348,16 +348,14 @@ mod tests {
         assert_eq!(resolve(&s, Key::K, Modifiers::NONE), Some(Action::Keep));
         assert!(assign(&mut s, Action::Reject, arrow_up).is_err());
     }
-    #[cfg(feature = "ai")]
     #[test]
-    fn sortypix_ai_adds_the_photo_card_on_i() {
+    fn the_photo_card_opens_on_i() {
         let s = Settings::default();
-        assert_eq!(Action::ALL.len(), 20);
         assert_eq!(
             resolve(&s, Key::I, Modifiers::NONE),
             Some(Action::PhotoCard)
         );
-        // Reassignable like any other action, and kept apart from normal Sortypix's ids.
+        // Reassignable like any other action.
         let mut s = s;
         assign(&mut s, Action::PhotoCard, from_key(Key::D, Modifiers::NONE)).unwrap();
         assert_eq!(
@@ -366,16 +364,6 @@ mod tests {
         );
         assert_eq!(resolve(&s, Key::I, Modifiers::NONE), None);
         assert_eq!(Action::PhotoCard.id(), "photo_card");
-    }
-    #[cfg(not(feature = "ai"))]
-    #[test]
-    fn normal_sortypix_keeps_its_nineteen_actions() {
-        assert_eq!(Action::ALL.len(), 19);
-        assert_eq!(
-            resolve(&Settings::default(), Key::F5, Modifiers::NONE),
-            Some(Action::Refresh)
-        );
-        assert_eq!(resolve(&Settings::default(), Key::I, Modifiers::NONE), None);
     }
     #[test]
     fn default_shortcuts_are_unique_and_recognized() {

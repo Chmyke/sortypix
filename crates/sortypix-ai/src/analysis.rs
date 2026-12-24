@@ -32,42 +32,6 @@ pub const OFF_TOPIC_Z: f32 = 3.8;
 /// photo of the forest march day (3.20 now) would reach 4.0, above `OFF_TOPIC_Z`.
 pub const MIN_SPREAD: f32 = 0.05;
 
-/// Cosine at or above which two shots of the same scene belong to the same burst (with
-/// [`BURST_MAX_GAP_S`] and [`BURST_WINDOW`]). A burst is the same scene taken close in time
-/// (Mickaël, 2026-10-23).
-///
-/// Calibration, 2026-10-23 (int8, 448 px decode), on the forest march day labelled by eye
-/// (`tests/ai/calibration-bursts.json`: 120 photos, 31 bursts, 171 pairs), thresholds
-/// 0.80..=0.99, gaps 2/5/10/30/60 s, windows 1 to 5: the highest pair recall at a precision
-/// of at least 0.95 is 0.871 at 0.91 and 10 s (precision 1.000; windows 2 to 4 alike), short of the 0.90
-/// asked; the missed pairs are moving crowds and speakers with a cosine of 0.79 to 0.91. Without
-/// capture times (30 synthetic bursts) 0.91 gives precision 1.000 and recall 1.000.
-///
-/// Caveat: the setting was calibrated and judged on the same hand-labelled day (in-sample, so the
-/// recall is an optimistic figure) and there is no holdout day yet. Mickael, 2026-10-23: the
-/// recall bar on that day is 0.85 (precision stays at 0.95).
-pub const BURST_THRESHOLD: f32 = 0.91;
-
-/// Whether the photos of a burst other than its best-scored one are suggested for rejection.
-/// When false, bursts are only marked.
-///
-/// Decided by the quality probe (`ai_quality`, rule of plan 2 task 2.4): suggestions need the
-/// best-scored photo to be the same with int8 and fp32 in at least 0.80 of the 31 labelled
-/// bursts of the forest march day. Measured 2026-10-23 (448 px decode): 0.581 (18 of 31). The
-/// first and second scores of a burst are close (median gap 0.080) next to the int8 score
-/// error (mean |int8 - fp32| 0.132 on that day): the gap exceeds it in 9 bursts of 31. So
-/// bursts are marked, not suggested; the question goes back to Mickael.
-pub const BURST_SUGGEST: bool = false;
-
-/// How many previous members of a group a new shot is compared with (calibrated with
-/// [`BURST_THRESHOLD`]: windows 2 to 4 gave the same result on the labelled day).
-pub const BURST_WINDOW: usize = 3;
-
-/// Largest gap in seconds between two shots of one burst, when both capture times are known
-/// (same calibration: 5 s caps the recall at 0.819 with precision 0.95, 30 s lets other scenes
-/// in, precision 0.801 at 0.91).
-pub const BURST_MAX_GAP_S: f64 = 10.0;
-
 /// Neighbours `k` given to [`outliers`] when [`OFF_TOPIC_Z`] and [`MIN_SPREAD`] were calibrated,
 /// and used by [`coverage_order`]: another `k` gives scores on another scale.
 pub const OFF_TOPIC_K: usize = 10;
@@ -232,59 +196,6 @@ pub fn search(query: &Embedding, items: &[Embedding]) -> Vec<(usize, f32)> {
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     ranked
-}
-
-/// Groups consecutive shots of the same scene taken close in time.
-///
-/// `order` is the shooting order, provided by the caller (by capture time, else file order): it
-/// lists item indices, and an index out of range or already seen earlier in `order` is ignored.
-/// `times` holds the capture time of each item in seconds, indexed like `items` (missing, short or
-/// non-finite entries count as unknown). A photo joins the current group when, for at least one
-/// of the last `window` members of that group, the cosine reaches `threshold` and, when both
-/// capture times are known, they are at most `max_gap_s` seconds apart (similarity alone
-/// otherwise, as for generated images without EXIF). Otherwise it starts a new group. Only groups
-/// of two or more photos are returned. A `window` of 0 is treated as 1.
-pub fn bursts(
-    items: &[Embedding],
-    order: &[usize],
-    times: &[Option<f64>],
-    threshold: f32,
-    max_gap_s: f64,
-    window: usize,
-) -> Vec<Vec<usize>> {
-    let window = window.max(1);
-    let time = |i: usize| times.get(i).copied().flatten().filter(|t| t.is_finite());
-    // One bit per item: a photo belongs to at most one group.
-    let mut seen = vec![0u64; items.len().div_ceil(64)];
-    let mut first_time = |i: usize| {
-        let (word, bit) = (i / 64, 1u64 << (i % 64));
-        let fresh = seen[word] & bit == 0;
-        seen[word] |= bit;
-        fresh
-    };
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut current: Vec<usize> = Vec::new();
-    for &index in order.iter().filter(|&&i| i < items.len() && first_time(i)) {
-        let joins = current.iter().rev().take(window).any(|&member| {
-            let close = match (time(member), time(index)) {
-                (Some(a), Some(b)) => (a - b).abs() <= max_gap_s,
-                _ => true,
-            };
-            close && cosine(&items[member], &items[index]) >= threshold
-        });
-        if !current.is_empty() && !joins {
-            if current.len() >= 2 {
-                groups.push(std::mem::take(&mut current));
-            } else {
-                current.clear();
-            }
-        }
-        current.push(index);
-    }
-    if current.len() >= 2 {
-        groups.push(current);
-    }
-    groups
 }
 
 /// Robust off-topic score of every item.
@@ -838,59 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn bursts_split_on_scene_change() {
-        let mut rng = SplitMix64::new(6);
-        let (a, b, c) = (axis(0), axis(10), axis(20));
-        let items = vec![
-            around(&a, 0.02, &mut rng),
-            around(&a, 0.02, &mut rng),
-            around(&a, 0.02, &mut rng),
-            around(&b, 0.02, &mut rng),
-            around(&b, 0.02, &mut rng),
-            around(&c, 0.02, &mut rng),
-        ];
-        let order: Vec<usize> = (0..6).collect();
-        assert_eq!(
-            bursts(&items, &order, &[], 0.95, 10.0, 2),
-            vec![vec![0, 1, 2], vec![3, 4]]
-        );
-        assert_eq!(
-            bursts(&items, &order, &[], 0.95, 10.0, 0),
-            vec![vec![0, 1, 2], vec![3, 4]]
-        );
-        assert!(bursts(&items, &[0, 99], &[], 0.95, 10.0, 2).is_empty());
-    }
-
-    #[test]
-    fn bursts_need_the_same_scene_close_in_time() {
-        let mut rng = SplitMix64::new(7);
-        let (a, b) = (axis(0), axis(10));
-        let same = vec![around(&a, 0.02, &mut rng), around(&a, 0.02, &mut rng)];
-        let order = [0, 1];
-        // Same scene, 5 minutes apart: not a burst.
-        assert!(bursts(&same, &order, &[Some(0.0), Some(300.0)], 0.95, 10.0, 3).is_empty());
-        // Same scene, close in time: a burst.
-        assert_eq!(
-            bursts(&same, &order, &[Some(0.0), Some(2.0)], 0.95, 10.0, 3),
-            vec![vec![0, 1]]
-        );
-        // Same scene, no capture times (or only one, or a non-finite one): similarity alone.
-        for times in [
-            vec![None, None],
-            vec![Some(0.0), None],
-            vec![Some(0.0), Some(f64::NAN)],
-        ] {
-            assert_eq!(
-                bursts(&same, &order, &times, 0.95, 10.0, 3),
-                vec![vec![0, 1]]
-            );
-        }
-        // Different scenes, 1 second apart: not a burst.
-        let different = vec![around(&a, 0.02, &mut rng), around(&b, 0.02, &mut rng)];
-        assert!(bursts(&different, &order, &[Some(0.0), Some(1.0)], 0.95, 10.0, 3).is_empty());
-    }
-
-    #[test]
     fn search_ranks_nearest_first() {
         let items = vec![axis(0), axis(1), axis(0), axis(2)];
         let ranked = search(&axis(0), &items);
@@ -903,7 +761,6 @@ mod tests {
     fn empty_and_tiny_inputs_never_panic() {
         let none: Vec<Embedding> = Vec::new();
         assert!(search(&axis(0), &none).is_empty());
-        assert!(bursts(&none, &[], &[], 0.9, 10.0, 3).is_empty());
         assert!(outliers(&none, 10).is_empty());
         assert!(coverage_order(&none, 1).is_empty());
         let one = vec![axis(0)];
@@ -912,16 +769,6 @@ mod tests {
         let two = vec![axis(0), axis(1)];
         assert_eq!(outliers(&two, 10).len(), 2);
         assert_eq!(coverage_order(&two, 1).len(), 2);
-    }
-
-    #[test]
-    fn bursts_ignore_an_index_seen_before() {
-        let mut rng = SplitMix64::new(9);
-        let a = axis(0);
-        let items: Vec<Embedding> = (0..3).map(|_| around(&a, 0.02, &mut rng)).collect();
-        // 1 comes back after 2, and 0 at the end: each photo is grouped once.
-        let groups = bursts(&items, &[0, 1, 2, 1, 7, 0], &[], 0.95, 10.0, 3);
-        assert_eq!(groups, vec![vec![0, 1, 2]]);
     }
 
     #[test]

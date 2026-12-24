@@ -1,26 +1,15 @@
-# Installs the Sortypix AI beta into a test folder, runs it from there, checks its Explorer
-# commands and shortcuts, uninstalls it, and proves Sortypix (installed or not) was not touched:
-# same files, same registry entries, same settings.json.
+# Installs the AI pack into a test folder, runs the release Sortypix on its models, uninstalls it,
+# and proves the installed Sortypix (if any) was not touched: same files, registry entries and
+# settings.json.
 $ErrorActionPreference = 'Stop'
-# The installer keeps its language in HKCU\Software\Sortypix; the uninstaller removes it.
-# The person's own value is put back at the end, whatever happens.
-$languageKey = 'HKCU:\Software\Sortypix'
-$savedLanguage = (Get-ItemProperty -Path $languageKey -Name Language -ErrorAction SilentlyContinue).Language
-function Restore-Language {
-    if ($null -ne $savedLanguage) {
-        New-Item -Path $languageKey -Force | Out-Null
-        Set-ItemProperty -Path $languageKey -Name Language -Value $savedLanguage
-    }
-}
 $root = Split-Path -Parent $PSScriptRoot
-$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'Cargo.toml')), 'version = "([^"]+)"').Groups[1].Value
-$setup = Join-Path $PSScriptRoot "out/Sortypix-AI-Setup-$version.exe"
+$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'sortypix-ai-pack.iss')), 'PackVersion "([^"]+)"').Groups[1].Value
+$setup = Join-Path $PSScriptRoot "out/Sortypix-AI-Pack-$version.exe"
 $appId = '{A6C7B8C5-53FC-4328-9F7A-47FD7275B225}_is1'
 $uninstallRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
-$key = 'HKCU:\Software\Classes\Directory\shell\SortypixAI'
-$backgroundKey = 'HKCU:\Software\Classes\Directory\Background\shell\SortypixAI'
-if ((Test-Path (Join-Path $env:LOCALAPPDATA 'Programs/Sortypix AI')) -or (Test-Path $key) -or (Test-Path (Join-Path $uninstallRoot $appId))) {
-    throw 'Isolated first-install test requires no existing Sortypix AI installation.'
+if ((Test-Path (Join-Path $env:LOCALAPPDATA 'Programs/Sortypix AI')) -or (Test-Path (Join-Path $uninstallRoot $appId))) {
+    Write-Output 'AI pack install test: SKIPPED (the pack or the former Sortypix AI is installed here)'
+    return
 }
 
 # Everything of Sortypix this installer must leave alone.
@@ -54,8 +43,7 @@ $before = Get-SortypixState
 $testDir = Join-Path $root ('target/installer-test/Sortypix AI espace ' + [char]0xE9)
 $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english', ('/DIR="' + $testDir + '"')) -WindowStyle Hidden -PassThru -Wait
 if ($p.ExitCode -ne 0) { throw "Install failed: $($p.ExitCode)" }
-$exe = Join-Path $testDir 'sortypix-ai.exe'
-if ((Get-FileHash $exe).Hash -ne (Get-FileHash (Join-Path $root 'target/release/sortypix-ai.exe')).Hash) { throw 'Installed binary mismatch' }
+$exe = Join-Path $root 'target/release/sortypix.exe'
 $models = Join-Path $testDir 'models'
 $bundled = @('aesthetic-l14.bin', 'onnxruntime.dll', 'textual-int8.onnx', 'tokenizer.json', 'visual-int8.onnx')
 $found = @(Get-ChildItem -LiteralPath $models -File | Sort-Object Name | Select-Object -ExpandProperty Name)
@@ -64,31 +52,14 @@ foreach ($name in 'LICENSE', 'THIRD-PARTY-NOTICES.txt') {
     if (-not (Test-Path (Join-Path $testDir $name))) { throw "Missing $name" }
 }
 $notices = [IO.File]::ReadAllText((Join-Path $testDir 'THIRD-PARTY-NOTICES.txt'))
-foreach ($expected in '=== ort ', 'OpenAI CLIP', 'improved aesthetic predictor', 'ONNX Runtime 1.31.0: ThirdPartyNotices.txt') {
+foreach ($expected in 'OpenAI CLIP', 'improved aesthetic predictor', 'ONNX Runtime 1.31.0: ThirdPartyNotices.txt') {
     if (-not $notices.Contains($expected)) { throw "Notices lack: $expected" }
 }
-if ((Get-Item ($key + '\command')).GetValue('') -cne ('"' + $exe + '" "%1"')) { throw 'Explorer quoting mismatch' }
-if ((Get-Item ($backgroundKey + '\command')).GetValue('') -cne ('"' + $exe + '" "%V"')) { throw 'Explorer background quoting mismatch' }
-if ((Get-Item $key).GetValue('') -cne 'Open with Sortypix AI') { throw 'Explorer label mismatch' }
-$links = (Join-Path ([Environment]::GetFolderPath('Programs')) 'Sortypix AI.lnk'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Sortypix AI.lnk')
-foreach ($link in $links) { if (-not (Test-Path $link)) { throw "Missing shortcut $link" } }
 
-# Runs from the installed folder only: ai-dev must not be a fallback.
+# SORTYPIX_AI_DIR names the folder that holds models/: here the installed pack, nothing else.
 $previousAiDir = $env:SORTYPIX_AI_DIR
-$env:SORTYPIX_AI_DIR = Join-Path $root 'target/installer-test/no-ai-dev'
+$env:SORTYPIX_AI_DIR = $testDir
 try {
-    $photos = Join-Path $root ('target/installer-test/photos espace ' + [char]0xE9)
-    $report = Join-Path $root ('target/installer-test/ui-' + [Guid]::NewGuid().ToString('N'))
-    & (Join-Path $root 'target/release/examples/fixtures.exe') $photos
-    if ($LASTEXITCODE -ne 0) { throw 'Installed diagnostic fixture generation failed' }
-    $original = @(Get-ChildItem -LiteralPath $photos -File | Sort-Object Name | Get-FileHash | Select-Object -ExpandProperty Hash)
-    $p = Start-Process -FilePath $exe -ArgumentList @('--diagnostic', ('"' + $photos + '"'), ('"' + $report + '"')) -WindowStyle Hidden -PassThru
-    if (-not $p.WaitForExit(55000)) { Stop-Process -Id $p.Id; throw 'Installed UI diagnostic timeout' }
-    if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $report 'PASS.txt')) -or (Test-Path (Join-Path $report 'FAIL.txt'))) { throw 'Installed UI diagnostic failed' }
-    $restored = @(Get-ChildItem -LiteralPath $photos -File | Sort-Object Name | Get-FileHash | Select-Object -ExpandProperty Hash)
-    if (Compare-Object $original $restored) { throw 'Installed diagnostic changed source bytes' }
-    Write-Output 'Installed UI diagnostic: PASS'
-
     # The benchmark waits for the analysis, so it proves the bundled models load and run.
     $large = Join-Path $root 'target/ai-benchmark-photos'
     & (Join-Path $root 'target/release/examples/fixtures.exe') $large '--large'
@@ -103,23 +74,20 @@ try {
     Write-Output $text
     $used = [regex]::Match($text, '(?m)^AI models: (.+?)\r?$').Groups[1].Value
     if (-not $used -or [IO.Path]::GetFullPath($used) -ne [IO.Path]::GetFullPath($models)) {
-        throw "The installed application did not use its bundled models: '$used'"
+        throw "Sortypix did not use the models of the pack: '$used'"
     }
     if ($text -notmatch 'AI analysis at start: ready') { throw 'The bundled models did not analyse any photo' }
 } finally { $env:SORTYPIX_AI_DIR = $previousAiDir }
 
 $p = Start-Process -FilePath (Join-Path $testDir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -PassThru -Wait
-Restore-Language
 if ($p.ExitCode -ne 0) { throw "Uninstall failed: $($p.ExitCode)" }
 # The uninstaller removes its own files from a copy that exits after it: wait for it briefly.
 $deadline = (Get-Date).AddSeconds(20)
-while ((Test-Path $exe) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-if ((Test-Path $key) -or (Test-Path $backgroundKey)) { throw 'Explorer entries remain after uninstall' }
-if ((Test-Path $exe) -or (Test-Path $models)) { throw 'Application remains after uninstall' }
+while ((Test-Path $models) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+if (Test-Path $models) { throw 'Models remain after uninstall' }
 if (Test-Path (Join-Path $uninstallRoot $appId)) { throw 'Uninstall entry remains after uninstall' }
-foreach ($link in $links) { if (Test-Path $link) { throw "Shortcut remains after uninstall: $link" } }
 
 $after = Get-SortypixState
 if (Compare-Object @($before) @($after)) { throw "Sortypix was changed:`n$((Compare-Object @($before) @($after) | Out-String))" }
 Write-Output "Sortypix untouched: $($before.Count) files, keys and settings compared"
-Write-Output 'AI installer, file hashes, bundled models, Explorer commands, shortcuts, Unicode/spaced paths, installed UI, uninstall and Sortypix intact: PASS'
+Write-Output 'AI pack: models used by Sortypix, notices, Unicode/spaced path, uninstall and Sortypix intact: PASS'

@@ -1,9 +1,15 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PhotoId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
     Keep,
     Reject,
+}
+/// One gesture sorts photos, each its own way: the best shot of a series kept, the others not.
+pub type Choice = (PhotoId, Decision);
+/// The same decision for every photo.
+pub fn all(ids: &[PhotoId], decision: Decision) -> Vec<Choice> {
+    ids.iter().map(|id| (*id, decision)).collect()
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -39,13 +45,14 @@ impl Session {
             journal: Vec::new(),
         })
     }
-    pub fn decide(&mut self, ids: &[PhotoId], decision: Decision) -> Result<(), String> {
-        if ids.is_empty() || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+    pub fn decide(&mut self, choices: &[Choice]) -> Result<(), String> {
+        let distinct: BTreeSet<_> = choices.iter().map(|(id, _)| id).collect();
+        if choices.is_empty() || distinct.len() != choices.len() {
             return Err("Empty or repeated selection".into());
         }
-        let before: Vec<Photo> = ids
+        let before: Vec<Photo> = choices
             .iter()
-            .map(|id| {
+            .map(|(id, _)| {
                 self.photos
                     .get(id)
                     .filter(|p| p.status == Status::Pending)
@@ -53,7 +60,7 @@ impl Session {
                     .ok_or("Photo is unavailable".to_owned())
             })
             .collect::<Result<_, _>>()?;
-        for previous in &before {
+        for (previous, (_, decision)) in before.iter().zip(choices) {
             let mut after = previous.clone();
             after.status = match decision {
                 Decision::Keep => Status::Kept,

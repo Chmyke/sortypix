@@ -21,10 +21,19 @@ pub enum Icon {
     Fit,
     Expand,
     Contract,
+    Series,
 }
 /// Icon button; `blocked` says why it is greyed out, shown in its tooltip.
 pub fn button(ui: &mut egui::Ui, icon: Icon, tip: &str, blocked: Option<&str>) -> Response {
     lit_button(ui, icon, tip, blocked, 0.)
+}
+/// Icon button of a choice that is on or off.
+pub fn toggle(ui: &mut egui::Ui, icon: Icon, tip: &str, on: bool) -> Response {
+    let response = button(ui, icon, tip, None);
+    if on {
+        paint(ui.painter(), response.rect, icon, theme::BLUE);
+    }
+    response
 }
 /// Icon button whose own color glows behind it; `glow` fades from 1 to 0.
 pub fn lit_button(
@@ -189,6 +198,17 @@ pub fn paint(p: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             if matches!(icon, Icon::Zoom) {
                 line(&[(-3., -6.5), (-3., 0.5)]);
             }
+        }
+        Icon::Series => {
+            // A photo in front of two others.
+            line(&[(-3., -8.), (9., -8.), (9., 1.)]);
+            line(&[(-6., -5.), (6., -5.), (6., 4.)]);
+            p.rect_stroke(
+                Rect::from_min_max(c + egui::vec2(-9., -2.), c + egui::vec2(3., 7.)),
+                1,
+                stroke,
+                StrokeKind::Middle,
+            );
         }
         Icon::ThumbSmall | Icon::ThumbLarge => {
             let side = if matches!(icon, Icon::ThumbSmall) {

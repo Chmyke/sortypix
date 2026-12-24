@@ -27,6 +27,11 @@ impl crate::gallery::Gallery {
     pub fn with_session_probe(mut self, mode: Option<String>, directory: Option<PathBuf>) -> Self {
         if let (Some(mode), Some(directory)) = (mode, directory) {
             self.diagnostic = None;
+            if mode == "--play" {
+                self.settings.group_series = true;
+                self.play = Some(crate::play::Play::new(directory));
+                return self;
+            }
             self.session_probe = Some(Probe {
                 mode,
                 directory,

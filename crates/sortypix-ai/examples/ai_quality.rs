@@ -19,13 +19,12 @@
 //! Mickaël, 2026-10-23; the other three: controller ruling, same day). The rates at the corpus
 //! resolution (long edge 1600 to 1920 px) stay in the report as information.
 //!
-//! Off-topic and bursts are judged on the real photo days of `tests/ai/calibration.json`
-//! (controller ruling, 2026-10-23): at most one flagged photo per 100 in each day, at least
-//! 90 % of the injected photos flagged and set aside by `coverage_order`. Bursts (same scene,
-//! taken close in time: Mickaël, 2026-10-23) are judged pairwise against the day labelled by
-//! eye in `tests/ai/calibration-bursts.json` (precision 0.95; recall 0.85 since Mickael, 2026-10-23);
-//! EXIF bursts of every day, the synthetic bursts (no capture times) and the apple among the
-//! cats are reported (the synthetic precision is still gated).
+//! Off-topic is judged on the real photo days of `tests/ai/calibration.json` (controller ruling,
+//! 2026-10-23): at most one flagged photo per 100 in each day, at least 90 % of the injected
+//! photos flagged and set aside by `coverage_order`.
+//!
+//! Series (`sortypix_app::series`, no model) are judged here too, since the photos are here:
+//! pairwise, against the day labelled by eye in `tests/ai/calibration-bursts.json`.
 //!
 //! Likely reason of a low score (`sortypix_ai::reasons`): text probes judged on the four
 //! degradations above plus +2 EV (calibration only), each degraded photo against the clean
@@ -33,19 +32,19 @@
 //! at `REASON_CLEAN_CLAIMS_MAX` before the measure.
 //!
 //! Optional: `SORTYPIX_AI_CORPUS` names a folder of real photos with a `labels.json`
-//! (`{"bursts": [["a.jpg", "b.jpg"], ...], "rejects": ["c.jpg", ...]}`, file names only). It is
+//! (`{"rejects": ["c.jpg", ...]}`, file names only). It is
 //! reported (counts only, no file name) and never fails the probe.
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage, imageops};
 use sortypix_ai::reasons::{FolderLean, REASONS, strongest};
 use sortypix_ai::{
-    Aesthetic, BURST_MAX_GAP_S, BURST_SUGGEST, BURST_THRESHOLD, BURST_WINDOW, DEFAULT_PRECISION,
-    EMBED_DIM, Embedding, Engine, MIN_SPREAD, OFF_TOPIC_K, OFF_TOPIC_Z, Precision, REASON_MIN,
-    Reason, ReasonProbes, SEARCH_MIN, bursts, cosine, coverage_order, coverage_order_with_outliers,
-    models_dir, outliers, preprocess, search, search_prompt,
+    Aesthetic, DEFAULT_PRECISION, EMBED_DIM, Embedding, Engine, MIN_SPREAD, OFF_TOPIC_K,
+    OFF_TOPIC_Z, Precision, REASON_MIN, Reason, ReasonProbes, SEARCH_MIN, cosine, coverage_order,
+    coverage_order_with_outliers, models_dir, outliers, preprocess, search, search_prompt,
 };
 use sortypix_app::decode::decode;
+use sortypix_app::series::{Look, Shot, series};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -107,28 +106,15 @@ const SEARCH_PRECISION_MIN: f64 = 0.50;
 /// Words absent from the corpus: what the filter keeps for them is reported.
 const SEARCH_ABSENT: [&str; 3] = ["bicycle", "guitar", "airplane"];
 
-const BURST_COUNT: usize = 30;
-const BURST_FRAMES: usize = 5;
-/// Each frame keeps a 94 % window whose center moves by up to +/-3 % on each axis.
-const BURST_SHIFT: f32 = 0.03;
-const BURST_EV: f32 = 0.3;
-const BURST_PRECISION_MIN: f64 = 0.95;
-/// Mickael, 2026-10-23: 0.85 on the labelled day (was 0.90). In-sample figure, no holdout day yet.
-const BURST_RECALL_MIN: f64 = 0.85;
-
-/// Share of the labelled bursts whose best-scored photo must be the same with int8 and fp32
-/// for bursts to add their other photos to the rejection suggestions (plan 2, task 2.4).
-const BURST_TOP_AGREEMENT_MIN: f64 = 0.80;
+/// Pairs of the labelled day: a wrong pair hides a photo behind another, so precision is first.
+const SERIES_PRECISION_MIN: f64 = 0.95;
+/// 0.930 measured on 2026-12-23 (the CLIP embeddings this replaced: 0.871).
+const SERIES_RECALL_MIN: f64 = 0.90;
+/// Long edge of the image a photo is looked at (as in `sortypix_app::similar`).
+const LOOK_EDGE: u32 = 256;
 
 /// Off-topic photos injected into each photo day: the apple and two corpus photos.
 const INJECTED: usize = 3;
-/// Consecutive shots at most this many seconds apart, of the same orientation, form an EXIF
-/// burst (reported on every photo day; the reference is the hand-labelled day).
-const EXIF_BURST_GAP: i64 = 2;
-/// Largest `window` of `bursts` tried on the labelled day.
-const BURST_WINDOW_MAX: usize = 5;
-/// Capture-time gaps (seconds) tried on the labelled day.
-const BURST_GAPS: [f64; 5] = [2.0, 5.0, 10.0, 30.0, 60.0];
 /// Share of injected off-topic photos that must be flagged and set aside (controller ruling,
 /// 2026-10-23).
 const INJECTED_FLAGGED_MIN: f64 = 0.90;
@@ -156,11 +142,6 @@ impl SplitMix64 {
     /// Uniform in [0, 1).
     fn unit(&mut self) -> f32 {
         (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
-    }
-
-    /// Uniform in [-1, 1).
-    fn signed(&mut self) -> f32 {
-        self.unit() * 2.0 - 1.0
     }
 
     /// Standard normal (Box-Muller).
@@ -272,24 +253,6 @@ fn degrade(img: &RgbImage, kind: &str, rng: &mut SplitMix64) -> RgbImage {
     }
 }
 
-/// One burst frame: a 94 % window moved by up to +/-3 % per axis, then +/-0.3 EV.
-fn burst_frame(img: &RgbImage, rng: &mut SplitMix64) -> RgbImage {
-    let (w, h) = img.dimensions();
-    let keep = 1.0 - 2.0 * BURST_SHIFT;
-    let (cw, ch) = (
-        (w as f32 * keep).round() as u32,
-        (h as f32 * keep).round() as u32,
-    );
-    let left = ((w - cw) as f32 / 2.0 + rng.signed() * BURST_SHIFT * w as f32)
-        .round()
-        .clamp(0.0, (w - cw) as f32) as u32;
-    let top = ((h - ch) as f32 / 2.0 + rng.signed() * BURST_SHIFT * h as f32)
-        .round()
-        .clamp(0.0, (h - ch) as f32) as u32;
-    let crop = imageops::crop_imm(img, left, top, cw, ch).to_image();
-    expose(&crop, rng.signed() * BURST_EV)
-}
-
 /// Embeds `count` inputs built by `make`, on twice as many threads as visual sessions.
 fn embed_all(
     engine: &Engine,
@@ -388,29 +351,21 @@ fn raw_spread(items: &[Embedding], k: usize) -> (f32, f32) {
     (m, 1.4826 * median(&dev))
 }
 
-/// Pairwise precision and recall of predicted groups against true burst labels.
-fn pair_scores(groups: &[Vec<usize>], label: &dyn Fn(usize) -> Option<usize>) -> (f64, f64, usize) {
+/// Pairs of the predicted groups: how many have the same label, how many there are.
+fn pair_scores(groups: &[Vec<usize>], label: &[Option<usize>]) -> (usize, usize) {
     let mut predicted = 0usize;
     let mut correct = 0usize;
     for g in groups {
         for (a, &x) in g.iter().enumerate() {
             for &y in &g[a + 1..] {
                 predicted += 1;
-                if label(x).is_some() && label(x) == label(y) {
+                if label[x].is_some() && label[x] == label[y] {
                     correct += 1;
                 }
             }
         }
     }
-    (
-        if predicted == 0 {
-            1.0
-        } else {
-            correct as f64 / predicted as f64
-        },
-        correct as f64,
-        predicted,
-    )
+    (correct, predicted)
 }
 
 fn precision_name(p: Precision) -> &'static str {
@@ -507,35 +462,6 @@ fn mean_embedding(items: &[Embedding]) -> Embedding {
     sum.map(|x| x / norm)
 }
 
-/// EXIF burst labels of one day: consecutive shots at most `EXIF_BURST_GAP` seconds apart and
-/// of the same orientation share a label. Returns the labels and the number of true pairs.
-fn exif_bursts(taken: &[i64], portrait: &[bool]) -> (Vec<Option<usize>>, usize) {
-    let n = taken.len();
-    let mut label: Vec<Option<usize>> = vec![None; n];
-    for i in 1..n {
-        if taken[i] - taken[i - 1] <= EXIF_BURST_GAP && portrait[i] == portrait[i - 1] {
-            let id = *label[i - 1].get_or_insert(i - 1);
-            label[i] = Some(id);
-        }
-    }
-    let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
-    for l in label.iter().flatten() {
-        *sizes.entry(*l).or_default() += 1;
-    }
-    let true_pairs = sizes.values().map(|k| k * (k - 1) / 2).sum();
-    (label, true_pairs)
-}
-
-/// One photo day ready for the burst sweep: embeddings and capture times in shooting order,
-/// and the reference labels (EXIF or by eye).
-struct BurstDay {
-    id: String,
-    items: Vec<Embedding>,
-    times: Vec<Option<f64>>,
-    label: Vec<Option<usize>>,
-    true_pairs: usize,
-}
-
 /// Labels of the day hand-labelled in `tests/ai/calibration-bursts.json`: its id and, for each
 /// photo of that day (given by file name, in shooting order), its group.
 fn hand_bursts(
@@ -569,46 +495,13 @@ fn hand_bursts(
     Ok((day.to_string(), label, true_pairs))
 }
 
-/// Pair precision and recall of `bursts(threshold, max_gap_s, window)` over the given days.
-fn day_burst_scores(
-    days: &[BurstDay],
-    threshold: f32,
-    max_gap_s: f64,
-    window: usize,
-) -> (f64, f64, usize) {
-    let (mut correct, mut predicted, mut truth) = (0f64, 0usize, 0usize);
-    for day in days {
-        let order: Vec<usize> = (0..day.items.len()).collect();
-        let groups = bursts(&day.items, &order, &day.times, threshold, max_gap_s, window);
-        let (_, c, p) = pair_scores(&groups, &|i| day.label[i]);
-        correct += c;
-        predicted += p;
-        truth += day.true_pairs;
-    }
-    (
-        if predicted == 0 {
-            1.0
-        } else {
-            correct / predicted as f64
-        },
-        if truth == 0 {
-            1.0
-        } else {
-            correct / truth as f64
-        },
-        predicted,
-    )
-}
-
 /// Photo days: the off-topic scores of coherent days, then of injected corpus photos, and the
-/// burst threshold against EXIF bursts.
+/// series of the labelled day.
 ///
 /// Off-topic criteria (controller ruling, 2026-10-23, after Mickaël kept `OFF_TOPIC_Z` = 3.8):
 /// at most one flagged photo per 100 in each day (before and after injection), and at least
 /// `INJECTED_FLAGGED_MIN` of the injected photos flagged and placed after every unflagged photo
-/// by `coverage_order`. Bursts: the threshold and window are swept on the real days; the setting
-/// must reach `BURST_PRECISION_MIN` and `BURST_RECALL_MIN` (precision first, since every burst
-/// shot but the best is suggested for rejection).
+/// by `coverage_order`.
 fn calibration(
     report: &mut String,
     failures: &mut Vec<String>,
@@ -632,20 +525,10 @@ fn calibration(
     let mut injected_z: Vec<f32> = Vec::new();
     let mut crowded_days: Vec<String> = Vec::new();
     let (mut injected_ok, mut injected_runs, mut all_last) = (0usize, 0usize, 0usize);
-    let mut burst_days: Vec<BurstDay> = Vec::new();
     for day in &days {
-        let shapes = Mutex::new(vec![(0u32, 0u32); day.paths.len()]);
         let items = embed_all(engine, day.paths.len(), |i| {
-            let img = load_rgb(&day.paths[i], Some(WORKING_EDGE));
-            shapes.lock().expect("shapes")[i] = img.dimensions();
-            to_input(&img)
+            to_input(&load_rgb(&day.paths[i], Some(WORKING_EDGE)))
         });
-        let portrait: Vec<bool> = shapes
-            .into_inner()
-            .expect("shapes")
-            .iter()
-            .map(|&(w, h)| h > w)
-            .collect();
         let n = items.len();
         // What the search filter keeps of a real day (report only: days are not labelled).
         let kept: Vec<String> = queries
@@ -680,15 +563,6 @@ fn calibration(
             quantile(&z, 0.99),
             quantile(&z, 0.95)
         );
-
-        let (label, true_pairs) = exif_bursts(&day.taken, &portrait);
-        burst_days.push(BurstDay {
-            id: day.id.clone(),
-            items: items.clone(),
-            times: day.taken.iter().map(|&t| Some(t as f64)).collect(),
-            label,
-            true_pairs,
-        });
 
         // Injection: the apple, then the corpus photo least like the day in each of the
         // categories least like it.
@@ -808,7 +682,7 @@ fn calibration(
         ));
     }
 
-    // Bursts: calibrated on the hand-labelled day (same scene, same moment), pairwise.
+    // Series of the hand-labelled day (same scene, same moment), pairwise.
     let files_of = |id: &str| {
         days.iter().find(|d| d.id == id).map(|d| {
             d.paths
@@ -820,98 +694,38 @@ fn calibration(
                 .collect::<Vec<String>>()
         })
     };
-    let (hand_id, hand_label, hand_pairs) = hand_bursts(&files_of)?;
-    let hand_day = {
-        let exif = burst_days
-            .iter()
-            .find(|d| d.id == hand_id)
-            .ok_or("labelled day not measured")?;
-        BurstDay {
-            id: hand_id.clone(),
-            items: exif.items.clone(),
-            times: exif.times.clone(),
-            label: hand_label,
-            true_pairs: hand_pairs,
-        }
-    };
-    let hand = std::slice::from_ref(&hand_day);
-    let _ = writeln!(
-        report,
-        "bursts_labelled_day={hand_id} photos={} burst_shots={} groups={} true_pairs={hand_pairs} (tests/ai/calibration-bursts.json, pairwise scores)",
-        hand_day.items.len(),
-        hand_day.label.iter().flatten().count(),
-        hand_day
-            .label
-            .iter()
-            .flatten()
-            .collect::<BTreeSet<_>>()
-            .len()
-    );
-    // Best setting: precision >= BURST_PRECISION_MIN first, then the highest recall, then the
-    // highest precision; remaining ties keep the smallest window, gap and threshold.
-    let mut best: Option<(f64, f64, f32, f64, usize)> = None;
-    for window in 1..=BURST_WINDOW_MAX {
-        for gap in BURST_GAPS {
-            let mut row = Vec::new();
-            for t in 80..=99u32 {
-                let threshold = t as f32 / 100.0;
-                let (p, r, _) = day_burst_scores(hand, threshold, gap, window);
-                row.push(format!("{threshold:.2}:{p:.3}/{r:.3}"));
-                if p >= BURST_PRECISION_MIN && best.is_none_or(|b| r > b.1 || (r == b.1 && p > b.0))
-                {
-                    best = Some((p, r, threshold, gap, window));
-                }
-            }
-            let _ = writeln!(
-                report,
-                "bursts_labelled_window_{window}_gap_{gap}s_precision/recall={}",
-                row.join(" ")
-            );
-        }
-    }
-    match best {
-        Some((bp, br, t, g, w)) => {
-            let _ = writeln!(
-                report,
-                "bursts_labelled_best threshold={t:.2} max_gap_s={g} window={w} precision={bp:.3} recall={br:.3}"
-            );
-        }
-        None => {
-            let _ = writeln!(report, "bursts_labelled_best=none");
-        }
-    }
-    let (p, r, predicted) = day_burst_scores(hand, BURST_THRESHOLD, BURST_MAX_GAP_S, BURST_WINDOW);
-    let _ = writeln!(
-        report,
-        "bursts_labelled_at_constant threshold={BURST_THRESHOLD:.2} max_gap_s={BURST_MAX_GAP_S} window={BURST_WINDOW} predicted_pairs={predicted} precision={p:.3} recall={r:.3}"
-    );
-    if p < BURST_PRECISION_MIN || r < BURST_RECALL_MIN {
-        failures.push(format!(
-            "Bursts (labelled day {hand_id}): BURST_THRESHOLD {BURST_THRESHOLD:.2}, BURST_MAX_GAP_S {BURST_MAX_GAP_S}, window {BURST_WINDOW} give precision {p:.3}, recall {r:.3} (needs {BURST_PRECISION_MIN} and {BURST_RECALL_MIN}; best {})",
-            best.map_or("none".to_string(), |(bp, br, t, g, w)| format!(
-                "{t:.2}/{g} s/window {w}: {bp:.3}/{br:.3}"
-            ))
-        ));
-    }
-    let day_paths = &days
+    let (id, label, true_pairs) = hand_bursts(&files_of)?;
+    let day = days
         .iter()
-        .find(|d| d.id == hand_id)
-        .ok_or("labelled day not loaded")?
-        .paths;
-    burst_ranking(report, failures, engine, &hand_day, day_paths)?;
-    // Information: every day against EXIF bursts (<= EXIF_BURST_GAP s, same orientation).
-    for day in &burst_days {
-        let (p, r, predicted) = day_burst_scores(
-            std::slice::from_ref(day),
-            BURST_THRESHOLD,
-            BURST_MAX_GAP_S,
-            BURST_WINDOW,
-        );
-        let _ = writeln!(
-            report,
-            "day_{}_exif_bursts_at_constant true_pairs={} predicted_pairs={predicted} precision={p:.3} recall={r:.3} (report only)",
-            day.id, day.true_pairs
-        );
+        .find(|d| d.id == id)
+        .ok_or("labelled day not loaded")?;
+    let looks: Vec<Option<Look>> = day
+        .paths
+        .iter()
+        .map(|path| Look::of(&decode(path, Some(LOOK_EDGE)).ok()?))
+        .collect();
+    let shots: Vec<Shot<'_>> = looks
+        .iter()
+        .zip(&day.taken)
+        .map(|(look, &time)| Shot {
+            look: look.as_ref(),
+            time: Some(time),
+        })
+        .collect();
+    let groups = series(&shots);
+    let (correct, predicted) = pair_scores(&groups, &label);
+    let precision = correct as f64 / predicted.max(1) as f64;
+    let recall = correct as f64 / true_pairs.max(1) as f64;
+    let _ = writeln!(
+        report,
+        "series_labelled_day={id} photos={} series={} pairs={predicted} labelled_pairs={true_pairs} precision={precision:.3} recall={recall:.3}",
+        shots.len(),
+        groups.len()
+    );
+    if precision < SERIES_PRECISION_MIN || recall < SERIES_RECALL_MIN {
+        failures.push(format!(
+            "Series (labelled day {id}): precision {precision:.3}, recall {recall:.3} (needs {SERIES_PRECISION_MIN} and {SERIES_RECALL_MIN})"
+        ));
     }
     Ok(())
 }
@@ -1176,90 +990,6 @@ fn reason_probe(
     Ok(())
 }
 
-/// Which photo of a burst the aesthetic score keeps, int8 against fp32, on the labelled bursts.
-///
-/// Rule (plan 2, task 2.4): when the best-scored photo of at least `BURST_TOP_AGREEMENT_MIN` of
-/// the labelled bursts is the same with int8 and fp32, bursts add their other photos to the
-/// rejection suggestions (`BURST_SUGGEST = true`); otherwise they are only marked, and the
-/// question goes back to Mickael. The probe fails when `BURST_SUGGEST` disagrees with the rule.
-/// Also reported: the gap between the first and second int8 scores of each burst, and the share
-/// of bursts where that gap exceeds the measured int8 score error (mean |int8 - fp32| on the day).
-fn burst_ranking(
-    report: &mut String,
-    failures: &mut Vec<String>,
-    engine: &Engine,
-    day: &BurstDay,
-    paths: &[PathBuf],
-) -> Res<()> {
-    let head = engine.aesthetic();
-    // One fp32 session is enough for one day of photos.
-    let fp32 = Engine::load(&models_dir(), Precision::Fp32, 8)?;
-    let reference = embed_all(&fp32, paths.len(), |i| {
-        to_input(&load_rgb(&paths[i], Some(WORKING_EDGE)))
-    });
-    drop(fp32);
-    let int8: Vec<f32> = day.items.iter().map(|e| head.score(e)).collect();
-    let full: Vec<f32> = reference.iter().map(|e| head.score(e)).collect();
-    let error = mean(
-        int8.iter()
-            .zip(&full)
-            .map(|(a, b)| f64::from((a - b).abs())),
-    );
-    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (i, label) in day.label.iter().enumerate() {
-        if let Some(g) = label {
-            groups.entry(*g).or_default().push(i);
-        }
-    }
-    let best = |scores: &[f32], members: &[usize]| {
-        members
-            .iter()
-            .copied()
-            .max_by(|&a, &b| scores[a].total_cmp(&scores[b]).then(b.cmp(&a)))
-    };
-    let (mut agree, mut wide) = (0usize, 0usize);
-    let mut gaps: Vec<f32> = Vec::new();
-    for members in groups.values() {
-        if best(&int8, members) == best(&full, members) {
-            agree += 1;
-        }
-        let mut sorted: Vec<f32> = members.iter().map(|&i| int8[i]).collect();
-        sorted.sort_by(|a, b| b.total_cmp(a));
-        let gap = sorted[0] - sorted.get(1).copied().unwrap_or(sorted[0]);
-        if f64::from(gap) > error {
-            wide += 1;
-        }
-        gaps.push(gap);
-    }
-    let count = groups.len().max(1) as f64;
-    let agreement = agree as f64 / count;
-    let rule = agreement >= BURST_TOP_AGREEMENT_MIN;
-    let _ = writeln!(
-        report,
-        "bursts_labelled_top_agreement_int8_fp32={agreement:.3} ({agree} of {} bursts) needs {BURST_TOP_AGREEMENT_MIN} for suggestions",
-        groups.len()
-    );
-    let _ = writeln!(
-        report,
-        "bursts_labelled_int8_score_error_mean={error:.3} top_gap_p50={:.3} top_gap_min={:.3} top_gap_max={:.3} gap_above_error={:.3} ({wide} of {})",
-        quantile(&gaps, 0.5),
-        gaps.iter().copied().fold(f32::MAX, f32::min),
-        gaps.iter().copied().fold(f32::MIN, f32::max),
-        wide as f64 / count,
-        groups.len()
-    );
-    let _ = writeln!(
-        report,
-        "burst_suggest_rule={rule} BURST_SUGGEST={BURST_SUGGEST}"
-    );
-    if rule != BURST_SUGGEST {
-        failures.push(format!(
-            "Bursts: int8/fp32 agreement on the best photo {agreement:.3} (rule {BURST_TOP_AGREEMENT_MIN}) means BURST_SUGGEST = {rule}, the constant says {BURST_SUGGEST}"
-        ));
-    }
-    Ok(())
-}
-
 /// Optional real corpus: report only, never fails.
 fn real_corpus(report: &mut String, engine: &Engine, head: &Aesthetic) {
     let Some(dir) = std::env::var_os("SORTYPIX_AI_CORPUS").filter(|v| !v.is_empty()) else {
@@ -1293,17 +1023,7 @@ fn real_corpus_measures(dir: &Path, engine: &Engine, head: &Aesthetic) -> Res<St
             })
             .unwrap_or_default()
     };
-    let burst_of: BTreeMap<String, usize> = labels["bursts"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .enumerate()
-                .flat_map(|(b, g)| names(g).into_iter().map(move |n| (n, b)))
-                .collect()
-        })
-        .unwrap_or_default();
     let rejects: BTreeSet<String> = names(&labels["rejects"]).into_iter().collect();
-    // File-name order stands for shooting order.
     let photos = sortypix_app::catalog::scan_names(dir)?;
     let file_names: Vec<Vec<String>> = photos
         .iter()
@@ -1339,41 +1059,6 @@ fn real_corpus_measures(dir: &Path, engine: &Engine, head: &Aesthetic) -> Res<St
         out,
         "real_corpus_undecodable={}",
         photos.len() - usable.len()
-    );
-    let label = |k: usize| {
-        file_names[usable[k]]
-            .iter()
-            .find_map(|n| burst_of.get(n).copied())
-    };
-    let order: Vec<usize> = (0..usable.len()).collect();
-    let groups = bursts(
-        &emb,
-        &order,
-        &[],
-        BURST_THRESHOLD,
-        BURST_MAX_GAP_S,
-        BURST_WINDOW,
-    );
-    let (precision, correct, _) = pair_scores(&groups, &label);
-    let true_pairs = {
-        let mut per: BTreeMap<usize, usize> = BTreeMap::new();
-        for k in 0..usable.len() {
-            if let Some(b) = label(k) {
-                *per.entry(b).or_default() += 1;
-            }
-        }
-        per.values().map(|n| n * (n - 1) / 2).sum::<usize>()
-    };
-    let _ = writeln!(out, "real_corpus_burst_groups={}", groups.len());
-    let _ = writeln!(out, "real_corpus_burst_pair_precision={precision:.3}");
-    let recall = if true_pairs == 0 {
-        1.0
-    } else {
-        correct / true_pairs as f64
-    };
-    let _ = writeln!(
-        out,
-        "real_corpus_burst_pair_recall={recall:.3} (labelled pairs {true_pairs})"
     );
     let scores: Vec<f32> = emb.iter().map(|e| head.score(e)).collect();
     let is_reject = |k: usize| file_names[usable[k]].iter().any(|n| rejects.contains(n));
@@ -1616,109 +1301,6 @@ fn main() -> Res<()> {
         .collect();
     sets.push(overexposed);
     reason_probe(&mut report, &mut failures, &engine, &at_edge, &sets)?;
-
-    // 4. Bursts: 30 synthetic bursts placed among the distinct photos of their category.
-    let sources: Vec<usize> = (0..n)
-        .filter(|&i| photos[i].category != "apple")
-        .enumerate()
-        .filter(|(k, _)| k % 4 == 0)
-        .map(|(_, i)| i)
-        .take(BURST_COUNT)
-        .collect();
-    let frames = embed_all(&engine, sources.len() * BURST_FRAMES, |j| {
-        let (b, f) = (j / BURST_FRAMES, j % BURST_FRAMES);
-        let img = load_rgb(&photos[sources[b]].path, None);
-        to_input(&burst_frame(&img, &mut seed(1000 + b, f)))
-    });
-    // Items: the originals, then the frames; a burst source is replaced by its frames.
-    let mut items = base.clone();
-    items.extend_from_slice(&frames);
-    let mut order = Vec::new();
-    let mut burst_label: Vec<Option<usize>> = vec![None; items.len()];
-    for i in 0..n {
-        match sources.iter().position(|&s| s == i) {
-            Some(b) => {
-                for f in 0..BURST_FRAMES {
-                    let item = n + b * BURST_FRAMES + f;
-                    burst_label[item] = Some(b);
-                    order.push(item);
-                }
-            }
-            None => order.push(i),
-        }
-    }
-    let true_pairs = sources.len() * BURST_FRAMES * (BURST_FRAMES - 1) / 2;
-    let _ = writeln!(
-        report,
-        "bursts_synthetic={} frames={BURST_FRAMES} shift=+/-{BURST_SHIFT} ev=+/-{BURST_EV} window={BURST_WINDOW} sequence={} true_pairs={true_pairs} times=none (similarity only)",
-        sources.len(),
-        order.len()
-    );
-    let label = |i: usize| burst_label[i];
-    let mut best: Option<u32> = None;
-    for t in 80..=99u32 {
-        let threshold = t as f32 / 100.0;
-        let groups = bursts(
-            &items,
-            &order,
-            &[],
-            threshold,
-            BURST_MAX_GAP_S,
-            BURST_WINDOW,
-        );
-        let (precision, correct, predicted) = pair_scores(&groups, &label);
-        let recall = correct / true_pairs as f64;
-        let ok = precision >= BURST_PRECISION_MIN && recall >= BURST_RECALL_MIN;
-        let _ = writeln!(
-            report,
-            "bursts_threshold_{threshold:.2}_precision={precision:.3} recall={recall:.3} predicted_pairs={predicted} pass={ok}"
-        );
-        if ok {
-            best = Some(t);
-        }
-    }
-    let _ = writeln!(
-        report,
-        "bursts_highest_passing_threshold={}",
-        best.map_or("none".to_string(), |t| format!("{:.2}", t as f32 / 100.0))
-    );
-    // Sanity check only since 2026-10-23 (controller ruling): the threshold is calibrated on
-    // the real photo days; the synthetic bursts must keep their precision at that threshold.
-    let groups = bursts(
-        &items,
-        &order,
-        &[],
-        BURST_THRESHOLD,
-        BURST_MAX_GAP_S,
-        BURST_WINDOW,
-    );
-    let (precision, correct, _) = pair_scores(&groups, &label);
-    let recall = correct / true_pairs as f64;
-    let _ = writeln!(
-        report,
-        "bursts_synthetic_at_constant threshold={BURST_THRESHOLD:.2} window={BURST_WINDOW} precision={precision:.3} recall={recall:.3}"
-    );
-    if precision < BURST_PRECISION_MIN {
-        failures.push(format!(
-            "Bursts (synthetic): BURST_THRESHOLD {BURST_THRESHOLD:.2} gives precision {precision:.3}"
-        ));
-    }
-    // The floor of the off-topic spread on a burst-heavy folder (the case it was made for).
-    let seq: Vec<Embedding> = order.iter().map(|&i| items[i]).collect();
-    let seq_names: Vec<String> = order
-        .iter()
-        .map(|&i| match burst_label[i] {
-            Some(b) => format!("{}#{}", photos[sources[b]].file, (i - n) % BURST_FRAMES),
-            None => photos[i].file.clone(),
-        })
-        .collect();
-    let zs = outliers(&seq, OFF_TOPIC_K);
-    let (m, spread) = raw_spread(&seq, OFF_TOPIC_K);
-    let _ = writeln!(
-        report,
-        "burst_folder_raw_median={m:.4} raw_spread={spread:.4} min_spread={MIN_SPREAD}"
-    );
-    top_z(&mut report, "burst_folder", &seq_names, &zs);
 
     // 5. The apple among the 30 cats; then the off-topic distribution on the whole corpus.
     let cats: Vec<usize> = (0..n).filter(|&i| photos[i].category == "cat").collect();

@@ -46,16 +46,23 @@ struct Still {
     image: egui::ColorImage,
     resolution: Resolution,
     bytes: usize,
+    /// How sharp the photo is, measured only at the sizes photos are compared at.
+    sharpness: Option<f32>,
 }
 enum Decoded {
     Still(Still),
     Animation(Frames),
 }
-fn still(image: DecodedImage) -> Result<Decoded, String> {
+/// Buckets photos of one series are compared at (see [`Textures::sharpness`]).
+const COMPARED: std::ops::RangeInclusive<u32> = 800..=1600;
+fn still(image: DecodedImage, edge: u32) -> Result<Decoded, String> {
     let bytes = image.rgba.len();
     if bytes > STILL_LIMIT {
         return Err(t("Image too large to show").into());
     }
+    let sharpness = COMPARED
+        .contains(&edge)
+        .then(|| sortypix_app::series::sharpness(&image));
     Ok(Decoded::Still(Still {
         image: egui::ColorImage::from_rgba_unmultiplied(
             [image.width as usize, image.height as usize],
@@ -63,6 +70,7 @@ fn still(image: DecodedImage) -> Result<Decoded, String> {
         ),
         resolution: image.resolution,
         bytes,
+        sharpness,
     }))
 }
 fn is_gif(path: &std::path::Path) -> bool {
@@ -113,6 +121,8 @@ pub struct Textures {
     /// Animations that could not fit beside the visible ones; retried once off screen.
     declined: BTreeSet<Key>,
     errors: BTreeMap<Key, String>,
+    /// Kept when the image itself leaves the cache.
+    sharpness: BTreeMap<Key, f32>,
     queue: Arc<PreviewQueue>,
     receive: mpsc::Receiver<Ready>,
     generation: u64,
@@ -137,7 +147,7 @@ fn decode(disk: &ThumbnailCache, (path, edge): &Key) -> Result<Decoded, String> 
         return system_preview(path)
             .map(Ok)
             .unwrap_or_else(|| disk.decode(path, QUICK_EDGE))
-            .and_then(still);
+            .and_then(|image| still(image, *edge));
     }
     let (max_edge, budget) = match *edge {
         0 => (None, VIEW_ANIMATION_BUDGET),
@@ -145,7 +155,9 @@ fn decode(disk: &ThumbnailCache, (path, edge): &Key) -> Result<Decoded, String> 
     };
     // A broken or oversized animation still shows as its first frame.
     let Ok(Some(animation)) = sortypix_app::animation::decode(path, max_edge, budget) else {
-        return disk.decode(path, *edge).and_then(still);
+        return disk
+            .decode(path, *edge)
+            .and_then(|image| still(image, *edge));
     };
     let size = [animation.width as usize, animation.height as usize];
     Ok(Decoded::Animation(Frames {
@@ -193,6 +205,7 @@ impl Textures {
             desired: BTreeSet::new(),
             declined: BTreeSet::new(),
             errors: BTreeMap::new(),
+            sharpness: BTreeMap::new(),
             queue,
             receive,
             generation: 0,
@@ -208,6 +221,7 @@ impl Textures {
         self.desired.clear();
         self.declined.clear();
         self.errors.clear();
+        self.sharpness.clear();
         self.loaded = 0;
         self.animated = 0;
         self.queue.set_generation(self.generation);
@@ -220,6 +234,7 @@ impl Textures {
         self.animations.remove_if(|(path, _)| paths.contains(path));
         self.pending.retain(|(path, _)| !paths.contains(path));
         self.declined.retain(|(path, _)| !paths.contains(path));
+        self.sharpness.retain(|(path, _), _| !paths.contains(path));
         self.errors.clear();
     }
     pub fn poll(&mut self, ctx: &egui::Context) {
@@ -290,6 +305,9 @@ impl Textures {
                         self.errors
                             .insert(result.key, t("Native resolution unavailable").into());
                         continue;
+                    }
+                    if let Some(sharpness) = still.sharpness {
+                        self.sharpness.insert(result.key.clone(), sharpness);
                     }
                     let texture = ctx.load_texture(
                         result.key.0.to_string_lossy(),
@@ -394,6 +412,19 @@ impl Textures {
         let quick = self.request(path, QUICK_EDGE, Priority::Immediate);
         self.request(path, edge, Priority::Immediate).or(quick)
     }
+    /// Larger pixels of a photo already on screen; `None` until they are there.
+    pub fn closer(&mut self, path: &std::path::Path, edge: u32) -> Option<Picture> {
+        self.request(path, edge, Priority::Immediate)
+    }
+    /// How sharp the photo is at the bucket `edge` (one of [`COMPARED`]): `None` until it is
+    /// decoded, `Some(None)` when it never will be (unreadable, animated).
+    pub fn sharpness(&self, path: &std::path::Path, edge: u32) -> Option<Option<f32>> {
+        let key = (path.to_path_buf(), edge);
+        if let Some(sharpness) = self.sharpness.get(&key) {
+            return Some(Some(*sharpness));
+        }
+        (self.errors.contains_key(&key) || is_gif(path)).then_some(None)
+    }
     pub fn error(&self, path: &std::path::Path, edge: u32) -> Option<&str> {
         self.errors
             .get(&(path.to_owned(), edge))
@@ -456,6 +487,13 @@ pub fn thumbnail_edge(size: egui::Vec2, pixels_per_point: f32) -> u32 {
         .into_iter()
         .find(|n| *n as f32 >= edge)
         .unwrap_or(4096)
+}
+/// The bucket after `edge`.
+pub fn next_edge(edge: u32) -> u32 {
+    STILL_EDGES
+        .into_iter()
+        .find(|bucket| *bucket > edge)
+        .unwrap_or(edge)
 }
 /// Pixels to request for a grid cell; animated GIFs use finer steps to bound their memory.
 pub fn display_edge(path: &std::path::Path, size: egui::Vec2, pixels_per_point: f32) -> u32 {

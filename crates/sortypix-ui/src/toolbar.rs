@@ -12,10 +12,12 @@ impl Gallery {
     pub(crate) fn toolbar(&mut self, ui: &mut egui::Ui) {
         let now = Instant::now();
         let busy = crate::feedback::busy_shown(self.busy_since, now);
-        let glow = |target: Decision, flash: Option<(Decision, Instant)>| {
+        let flash = self.flash.clone();
+        let glow = |target: Decision| {
             flash
-                .filter(|(decision, _)| *decision == target)
-                .map_or(0., |(_, at)| crate::feedback::glow(at, now))
+                .as_ref()
+                .filter(|(decisions, _)| decisions.contains(&target))
+                .map_or(0., |(_, at)| crate::feedback::glow(*at, now))
         };
         // Why a control is greyed out, said in its tooltip.
         let wait = busy.then(|| t("Sortypix is busy: wait a moment"));
@@ -31,15 +33,11 @@ impl Gallery {
             }
             for (icon, action, lit) in [
                 (Icon::SourceFolder, Action::OpenSource, 0.),
-                (
-                    Icon::KeptFolder,
-                    Action::OpenKept,
-                    glow(Decision::Keep, self.flash),
-                ),
+                (Icon::KeptFolder, Action::OpenKept, glow(Decision::Keep)),
                 (
                     Icon::RejectedFolder,
                     Action::OpenRejected,
-                    glow(Decision::Reject, self.flash),
+                    glow(Decision::Reject),
                 ),
             ] {
                 if icons::lit_button(ui, icon, &self.shortcut_tip(action), no_folder, lit).clicked()
@@ -137,10 +135,20 @@ impl Gallery {
                     size_marker(ui, Icon::ThumbLarge, size, 1.);
                     size_slider(ui, size);
                     size_marker(ui, Icon::ThumbSmall, size, -1.);
-                    #[cfg(feature = "ai")]
                     self.ai_order_menu(ui);
-                    #[cfg(not(feature = "ai"))]
-                    self.order_menu(ui);
+                    let grouped = self.settings.group_series;
+                    let tip = format!(
+                        "{}\n{}",
+                        self.shortcut_tip(Action::GroupSeries),
+                        if grouped {
+                            t("On: several shots of one scene are sorted together")
+                        } else {
+                            t("Off: every photo is on its own")
+                        }
+                    );
+                    if icons::toggle(ui, Icon::Series, &tip, grouped).clicked() {
+                        self.perform(Action::GroupSeries, ui.ctx());
+                    }
                 }
                 ui.separator();
                 let undo = icons::button(
@@ -161,7 +169,6 @@ impl Gallery {
                 if undo.clicked() {
                     self.undo();
                 }
-                #[cfg(feature = "ai")]
                 self.ai_controls(ui, busy);
                 if busy || self.scanning {
                     crate::feedback::slow_spinner(ui).on_hover_text(if self.scanning {
@@ -171,20 +178,16 @@ impl Gallery {
                     });
                 } else if self.viewer {
                     ui.monospace(crate::feedback::position_label(
-                        self.selected,
-                        self.photos.len(),
+                        crate::scenes::scene_at(&self.scenes, self.selected),
+                        self.scenes.len(),
                     ))
-                    .on_hover_text(t("Position among the photos remaining"));
+                    .on_hover_text(photo_count_label(self.photos.len()));
                 } else {
-                    #[cfg(feature = "ai")]
                     let count = self
                         .ai_count_label()
-                        .unwrap_or_else(|| photo_count_label(self.photos.len()));
-                    #[cfg(not(feature = "ai"))]
-                    let count = photo_count_label(self.photos.len());
+                        .unwrap_or_else(|| count_label(self.scenes.len(), self.photos.len()));
                     ui.monospace(count).on_hover_text(t("Photos remaining"));
                 }
-                #[cfg(feature = "ai")]
                 self.ai_search_field(ui);
                 let name = self
                     .root
@@ -207,7 +210,6 @@ impl Gallery {
             });
         });
         let _separator = ui.add(egui::Separator::default().spacing(4.));
-        #[cfg(feature = "ai")]
         self.ai_progress_line(ui, _separator.rect);
     }
 }
@@ -277,6 +279,14 @@ fn size_slider(ui: &mut egui::Ui, size: &mut f32) -> egui::Response {
 fn photo_count_label(count: usize) -> String {
     tn(count, "{n} photo", "{n} photos")
 }
+/// "366 scenes · 999 photos", or the photos alone when each is a scene.
+fn count_label(scenes: usize, photos: usize) -> String {
+    let count = photo_count_label(photos);
+    if scenes == photos {
+        return count;
+    }
+    format!("{} · {count}", tn(scenes, "{n} scene", "{n} scenes"))
+}
 /// A menu entry with a check mark when chosen; returns (clicked, centre) for the diagnostics.
 pub(crate) fn menu_entry(
     ui: &mut egui::Ui,
@@ -304,49 +314,6 @@ pub(crate) fn menu_entry(
     }
     (response.clicked(), response.rect.center())
 }
-#[cfg(not(feature = "ai"))]
-impl Gallery {
-    /// Date, name or size order (Sortypix AI has its own menu with its orders).
-    fn order_menu(&mut self, ui: &mut egui::Ui) {
-        use sortypix_app::order::FileOrder;
-        let current = self.settings.order;
-        let icon = if matches!(current, FileOrder::Newest | FileOrder::Largest) {
-            Icon::Descending
-        } else {
-            Icon::Ascending
-        };
-        let tip = format!("{} · {}", current.label(), t("Change the order"));
-        let response = icons::button(ui, icon, &tip, None);
-        self.order_targets.button = Some(response.rect.center());
-        let mut entries = Vec::new();
-        let mut chosen = None;
-        egui::Popup::menu(&response).show(|ui| {
-            ui.spacing_mut().button_padding = egui::vec2(10., 4.);
-            ui.spacing_mut().item_spacing.y = 2.;
-            for order in FileOrder::ALL {
-                let (clicked, at) = menu_entry(ui, order.label(), order == current, true);
-                entries.push((order, at));
-                if clicked {
-                    chosen = Some(order);
-                }
-            }
-        });
-        self.order_targets.entries = entries;
-        if let Some(order) = chosen {
-            self.settings.set_order(order);
-            self.arrange_files();
-            self.selected = 0;
-            self.grid_scroll_to_focus = true;
-        }
-    }
-}
-#[cfg(not(feature = "ai"))]
-/// Where the order menu was drawn last frame, for the native diagnostic.
-#[derive(Default)]
-pub(crate) struct OrderTargets {
-    pub button: Option<egui::Pos2>,
-    pub entries: Vec<(sortypix_app::order::FileOrder, egui::Pos2)>,
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,6 +322,8 @@ mod tests {
         assert_eq!(photo_count_label(0), "0 photos");
         assert_eq!(photo_count_label(1), "1 photo");
         assert_eq!(photo_count_label(2000), "2000 photos");
+        assert_eq!(count_label(5, 5), "5 photos");
+        assert_eq!(count_label(366, 999), "366 scenes · 999 photos");
         // A click or a notch is a visible step; the bounds hold.
         assert_eq!(step_size(200., 1.), 250.);
         assert_eq!(step_size(250., -1.), 200.);

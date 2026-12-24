@@ -40,10 +40,6 @@ pub(crate) static TEXTS: &[(&str, &str)] = &[
         "Fits with the rest of the folder",
         "Va avec le reste du dossier",
     ),
-    (
-        "Burst: one of {count} similar shots taken together, outlined in the grid",
-        "Rafale : une des {count} photos semblables prises d'affilée, entourées dans la grille",
-    ),
     ("Suggested for rejection", "Suggérée au rejet"),
     ("Esc closes", "Échap ferme"),
     ("{key} or Esc closes", "{key} ou Échap ferme"),
@@ -65,10 +61,6 @@ pub(crate) static TEXTS: &[(&str, &str)] = &[
         "Hors sujet : ne ressemble pas au reste du dossier, entourée en rouge",
     ),
     (
-        "Burst: similar shots taken together, only marked",
-        "Rafale : photos semblables prises d'affilée, juste signalées",
-    ),
-    (
         "Click a badge for the photo's details. Suggestions only: nothing moves until you sort.",
         "Cliquez sur une pastille pour le détail de la photo. Simples suggestions : rien ne bouge avant votre tri.",
     ),
@@ -78,14 +70,11 @@ pub(crate) static TEXTS: &[(&str, &str)] = &[
     ),
     // Badge toggles and the "Show" filter (filters.rs).
     ("Off-topic", "Hors sujet"),
-    ("Burst", "Rafale"),
     ("Low score badge", "Pastille note basse"),
     ("Off-topic badge", "Pastille hors sujet"),
-    ("Burst badge", "Pastille rafale"),
     ("All photos", "Toutes les photos"),
     ("Low score only", "Notes basses seulement"),
     ("Off-topic only", "Hors sujet seulement"),
-    ("Bursts only", "Rafales seulement"),
     // Badges on the grid (marks.rs) and their hover text (suggest.rs).
     ("Bottom {percent}%", "{percent} % du bas"),
     ("Click for details", "Cliquez pour le détail"),
@@ -96,14 +85,6 @@ pub(crate) static TEXTS: &[(&str, &str)] = &[
     (
         "Bottom {percent}% of this folder for visual appeal (score {score})",
         "Dans les {percent} % les moins attrayantes du dossier (note {score})",
-    ),
-    (
-        "Burst: another shot of it scores higher",
-        "Rafale : une autre photo de la série a une meilleure note",
-    ),
-    (
-        "Burst: one of {count} similar shots taken together",
-        "Rafale : une des {count} photos semblables prises d'affilée",
     ),
     // The toolbar (toolbar.rs).
     ("AI off", "IA désactivée"),
@@ -169,5 +150,4 @@ pub(crate) static TEXTS: &[(&str, &str)] = &[
     ("Lowest score first", "Notes basses d'abord"),
     ("Highest score first", "Notes hautes d'abord"),
     ("Most varied first", "Plus variées d'abord"),
-    ("Bursts", "Rafales"),
 ];

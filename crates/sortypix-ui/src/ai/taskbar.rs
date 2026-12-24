@@ -1,4 +1,4 @@
-//! ROLE: Sortypix AI only. The analysis progress on the application's taskbar button (Windows),
+//! ROLE: With the AI models only. The analysis progress on the application's taskbar button (Windows),
 //! so it shows while the window is minimised. Nothing on other systems.
 //! OWNER: `Ai` holds one `Taskbar`, made from the window handle at start and updated each frame
 //! with the same progress as the toolbar line.

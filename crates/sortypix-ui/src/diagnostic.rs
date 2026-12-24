@@ -30,21 +30,13 @@ pub struct Diagnostic {
     held_id: Option<sortypix_core::PhotoId>,
     selected_id: Option<sortypix_core::PhotoId>,
     /// Sortypix AI: text typed into the focused field, a pointer move, the AI stages.
-    #[cfg(feature = "ai")]
     pub(crate) text: Option<String>,
-    #[cfg(feature = "ai")]
     pub(crate) hover: Option<egui::Pos2>,
-    /// Sortypix AI: a plain wheel turn down at this point (scrolls the shortcuts dialog).
-    #[cfg(feature = "ai")]
+    /// A plain wheel turn down at this point (scrolls the shortcuts dialog).
     pub(crate) scroll: Option<egui::Pos2>,
-    #[cfg(feature = "ai")]
     pub(crate) ai: Option<crate::ai::diagnostic::Run>,
 }
-/// Sortypix AI also waits for its model and the analysis of the folder.
-#[cfg(not(feature = "ai"))]
-// Under check-ui.ps1's 65 s timeout.
-const LIMIT: Duration = Duration::from_secs(60);
-#[cfg(feature = "ai")]
+/// Leaves room for the model and the analysis of the folder, when there are models.
 const LIMIT: Duration = Duration::from_secs(150);
 impl Diagnostic {
     pub fn record_incomplete(&self, photos: usize, undo: usize, viewer: bool) {
@@ -83,13 +75,9 @@ impl Diagnostic {
             held_at: None,
             held_id: None,
             selected_id: None,
-            #[cfg(feature = "ai")]
             text: None,
-            #[cfg(feature = "ai")]
             hover: None,
-            #[cfg(feature = "ai")]
             scroll: None,
-            #[cfg(feature = "ai")]
             ai: None,
         }
     }
@@ -116,11 +104,9 @@ impl Diagnostic {
                 modifiers: egui::Modifiers::default(),
             });
         }
-        #[cfg(feature = "ai")]
         if let Some(pos) = self.hover.take() {
             input.events.push(egui::Event::PointerMoved(pos));
         }
-        #[cfg(feature = "ai")]
         if let Some(pos) = self.scroll.take() {
             input.events.push(egui::Event::PointerMoved(pos));
             input.events.push(egui::Event::MouseWheel {
@@ -133,7 +119,6 @@ impl Diagnostic {
         input
             .events
             .push(egui::Event::ModifiersChanged(egui::Modifiers::default()));
-        #[cfg(feature = "ai")]
         if let Some(text) = self.text.take() {
             input.events.push(egui::Event::Text(text));
         }
@@ -223,7 +208,6 @@ impl crate::gallery::Gallery {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        #[cfg(feature = "ai")]
         if d.ai.is_some() {
             self.ai_diagnostic(ctx);
             return;
@@ -248,8 +232,8 @@ impl crate::gallery::Gallery {
                 let valid = match d.stage {
                     3 => {
                         self.photos.len() + 1 == d.count
-                            && self.flash.is_some_and(|(decision, _)| {
-                                decision == sortypix_core::Decision::Keep
+                            && self.flash.as_ref().is_some_and(|(decisions, _)| {
+                                *decisions == [sortypix_core::Decision::Keep]
                             })
                     }
                     5 | 9 => self.photos.len() == d.count && self.undo_count == 0,
@@ -579,24 +563,21 @@ impl crate::gallery::Gallery {
                     d.keys.push((egui::Key::F5, false));
                 }
             }
-            // The order menu (Sortypix AI checks its own): largest first.
-            #[cfg(not(feature = "ai"))]
-            61 => d.pointer = self.order_targets.button.map(|p| (p, true)),
-            #[cfg(not(feature = "ai"))]
-            62 => d.pointer = self.order_targets.button.map(|p| (p, false)),
-            #[cfg(not(feature = "ai"))]
+            // The order menu: largest first (the AI stages check it with their own orders).
+            61..=65 if self.ai.models().is_some() => {}
+            61 => d.pointer = self.ai.targets.order.map(|p| (p, true)),
+            62 => d.pointer = self.ai.targets.order.map(|p| (p, false)),
             63 => {
                 d.held_at = self
-                    .order_targets
+                    .ai
+                    .targets
                     .entries
                     .iter()
-                    .find(|(order, _)| *order == sortypix_app::order::FileOrder::Largest)
+                    .find(|(order, _)| *order == Some(crate::ai::Order::Largest))
                     .map(|&(_, at)| at);
                 d.pointer = d.held_at.map(|p| (p, true));
             }
-            #[cfg(not(feature = "ai"))]
             64 => d.pointer = d.held_at.map(|p| (p, false)),
-            #[cfg(not(feature = "ai"))]
             65 => {
                 let sorted = self.photos.windows(2).all(|w| w[0].bytes >= w[1].bytes);
                 if self.settings.order != sortypix_app::order::FileOrder::Largest
@@ -621,8 +602,7 @@ impl crate::gallery::Gallery {
             _ => {
                 let passed = self.photos.len() == d.count && self.undo_count == 0 && !self.viewer;
                 // Sortypix AI goes on with its own stages, which write the verdict.
-                #[cfg(feature = "ai")]
-                if passed {
+                if passed && self.ai.models().is_some() {
                     d.ai = Some(Default::default());
                     return;
                 }

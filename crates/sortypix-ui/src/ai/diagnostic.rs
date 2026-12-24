@@ -1,9 +1,9 @@
-//! ROLE: Sortypix AI only. Stages of `--diagnostic` that follow Sortypix's own (plan 4, task
+//! ROLE: With the AI models only. Stages of `--diagnostic` that follow Sortypix's own (plan 4, task
 //! 4.5): wait for the analysis of the fixture folder, check the marks, "Reject suggested" then
 //! Ctrl+Z with the original bytes back, a search and its clearing, every entry of the order menu;
 //! then (task 4.6) the photo card by its shortcut and by a badge, the legend, each "show only"
-//! filter and a hidden badge kind, and the taskbar progress cleared at the end. Bursts stay whole
-//! and together in the grid (search, filters, score orders).
+//! filter and a hidden badge kind, and the taskbar progress cleared at the end. Every
+//! photo is on its own here; `--play` checks the series.
 //! OWNER: `Gallery::run_diagnostic` hands over here once Sortypix's stages passed.
 //! INVARIANTS: Acts only through injected input (pointer, text, keys), like a person; checks
 //! the grid against the analysis results; writes PASS.txt or FAIL.txt in the probe folder.
@@ -65,7 +65,7 @@ enum Step {
     CheckMenu,
     /// The grid shows the search (`Some(best match)`) or everything (`None`), in `Order`.
     Check(Option<bool>, Order),
-    /// Points at a marked photo of a burst (in the lower half when there is one).
+    /// Points at a marked photo (in the lower half when there is one).
     PickCard,
     /// Presses the "Photo details" shortcut (default I).
     CardKey,
@@ -141,7 +141,6 @@ fn script() -> Vec<Step> {
         Order::LowestScore,
         Order::HighestScore,
         Order::MostVaried,
-        Order::Bursts,
         Order::Oldest,
     ] {
         steps.extend(click(Target::Order));
@@ -178,7 +177,7 @@ fn script() -> Vec<Step> {
         Pause,
     ]);
     // "Show only" filters, then a hidden badge kind.
-    for show in [Some(Kind::Low), Some(Kind::OffTopic), Some(Kind::Burst)] {
+    for show in [Some(Kind::Low), Some(Kind::OffTopic)] {
         steps.extend(click(Target::Order));
         steps.extend(click(Target::Show(show)));
         steps.push(CheckShow(show));
@@ -186,15 +185,15 @@ fn script() -> Vec<Step> {
             steps.push(Shot);
         }
     }
-    let burst_hidden = Kinds {
-        burst: true,
+    let low_hidden = Kinds {
+        low: true,
         ..Kinds::default()
     };
     steps.extend(click(Target::Order));
-    steps.extend(click(Target::Toggle(Kind::Burst)));
-    steps.extend([CheckHidden(burst_hidden), Shot]);
+    steps.extend(click(Target::Toggle(Kind::Low)));
+    steps.extend([CheckHidden(low_hidden), Shot]);
     steps.extend(click(Target::Order));
-    steps.extend(click(Target::Toggle(Kind::Burst)));
+    steps.extend(click(Target::Toggle(Kind::Low)));
     steps.push(CheckHidden(Kinds::default()));
     steps.extend(click(Target::Order));
     steps.extend(click(Target::Show(None)));
@@ -293,12 +292,6 @@ impl Gallery {
         if self.photos.len() != self.turns.len() {
             return Err("photos and turns differ in length".into());
         }
-        let group = |i: usize| ai.facts[i].burst.map(|b| b.group);
-        // "Bursts" keeps only the photos of a burst (the best match order ignores it).
-        let bursts_only = how.order == Order::Bursts && !(how.searching && how.best_match);
-        if bursts_only && ai.view.iter().any(|&i| group(i).is_none()) {
-            return Err("a photo outside any burst is shown in Bursts".into());
-        }
         if how.searching {
             // Free words at the threshold and every tag asked (computed here, not by the view).
             let wanted = ai.search.tags();
@@ -311,27 +304,10 @@ impl Gallery {
                             .is_some_and(|tags| tags.iter().any(|t| t.word == *w))
                     })
             };
-            // A matching photo brings its whole burst.
-            let expected = (0..ai.facts.len())
-                .filter(|&i| {
-                    matches(i)
-                        || group(i).is_some_and(|g| {
-                            (0..ai.facts.len()).any(|j| matches(j) && group(j) == Some(g))
-                        })
-                })
-                .filter(|&i| !bursts_only || group(i).is_some())
-                .count();
+            let expected = (0..ai.facts.len()).filter(|&i| matches(i)).count();
             if expected != ai.view.len() {
                 return Err(format!(
-                    "search shows {} photos, {expected} match or share a burst with a match",
-                    ai.view.len()
-                ));
-            }
-        } else if bursts_only {
-            let expected = (0..ai.facts.len()).filter(|&i| group(i).is_some()).count();
-            if expected == 0 || ai.view.len() != expected {
-                return Err(format!(
-                    "Bursts shows {} photos, {expected} are in a burst",
+                    "search shows {} photos, {expected} match",
                     ai.view.len()
                 ));
             }
@@ -349,51 +325,28 @@ impl Gallery {
                 Err(format!("grid not in the expected order for {how:?}"))
             };
         }
-        // Score, coverage, match, name, size and burst orders: each burst is one block, in capture order, placed by
-        // its best placed photo; blocks follow each other in the order's direction.
-        let mut blocks: Vec<Vec<usize>> = Vec::new();
-        for &i in &ai.view {
-            match blocks.last_mut() {
-                Some(last) if group(i).is_some() && group(last[0]) == group(i) => last.push(i),
-                _ => blocks.push(vec![i]),
+        // The key of a photo (lower comes first), `None` when not analysed (it follows).
+        let key = |i: usize| -> Option<f32> {
+            let f = &ai.facts[i];
+            if how.searching && how.best_match {
+                return f.matched.map(|s| -s);
             }
-        }
-        let mut seen = std::collections::HashSet::new();
-        for block in &blocks {
-            if !block.windows(2).all(|w| w[0] < w[1]) {
-                return Err(format!("a burst is not in capture order for {how:?}"));
+            match how.order {
+                Order::LowestScore => f.score,
+                Order::HighestScore => f.score.map(|s| -s),
+                Order::Name | Order::Largest | Order::Smallest => ai
+                    .rank
+                    .as_ref()
+                    .and_then(|(_, rank)| rank.get(i))
+                    .map(|&r| r as f32),
+                _ => f.coverage.map(|c| c as f32),
             }
-            if group(block[0]).is_some_and(|g| !seen.insert(g)) {
-                return Err(format!("a burst is split for {how:?}"));
-            }
-        }
-        // The key of a block (lower comes first), `None` for photos not analysed (they follow).
-        let key = |block: &Vec<usize>| -> Option<f32> {
-            let f = |i: usize| &ai.facts[i];
-            let keys = block.iter().filter_map(|&i| {
-                if how.searching && how.best_match {
-                    f(i).matched.map(|s| -s)
-                } else {
-                    match how.order {
-                        Order::LowestScore => f(i).score,
-                        Order::HighestScore => f(i).score.map(|s| -s),
-                        Order::Bursts => Some(i as f32),
-                        Order::Name | Order::Largest | Order::Smallest => ai
-                            .rank
-                            .as_ref()
-                            .and_then(|(_, rank)| rank.get(i))
-                            .map(|&r| r as f32),
-                        _ => f(i).coverage.map(|c| c as f32),
-                    }
-                }
-            });
-            keys.reduce(f32::min)
         };
-        let fine = blocks.windows(2).all(|w| match (key(&w[0]), key(&w[1])) {
+        let fine = ai.view.windows(2).all(|w| match (key(w[0]), key(w[1])) {
             (Some(x), Some(y)) => x <= y,
             (Some(_), None) => true,
             (None, Some(_)) => false,
-            (None, None) => w[0][0] < w[1][0],
+            (None, None) => w[0] < w[1],
         });
         if !fine {
             return Err(format!("grid not in the expected order for {how:?}"));
@@ -487,13 +440,6 @@ impl Gallery {
                     .values()
                     .filter(|m| m.badge(Kinds::default()) == Some(super::suggest::Badge::OffTopic))
                     .count();
-                let bursts = self
-                    .ai
-                    .marks
-                    .by_id
-                    .values()
-                    .filter(|m| m.badge(Kinds::default()) == Some(super::suggest::Badge::Burst))
-                    .count();
                 if analysed != run.count || suggested < run.count * 20 / 100 {
                     return {
                         run.failed = true;
@@ -539,7 +485,7 @@ impl Gallery {
                     };
                 }
                 run.notes.push(format!(
-                    "analysed {analysed}/{}, suggested {suggested} (20 %, off-topic {off_topic}, burst badges {bursts}), progress line shown then gone, taskbar progress {} then cleared",
+                    "analysed {analysed}/{}, suggested {suggested} (20 %, off-topic {off_topic}), progress line shown then gone, taskbar progress {} then cleared",
                     run.count,
                     if self.ai.taskbar_progressed {
                         "shown"
@@ -676,8 +622,7 @@ impl Gallery {
                         self.ai.facts.iter().filter_map(|f| f.similarity).collect();
                     let best = sims.iter().copied().fold(f32::MIN, f32::max);
                     let worst = sims.iter().copied().fold(f32::MAX, f32::min);
-                    // The fixture folder is one burst: the grid shows it whole as soon as one
-                    // photo matches, so the search itself must still pick some photos, not all.
+                    // The search must pick some photos, not all.
                     let matching = sims.iter().filter(|&&s| s >= SEARCH_MIN).count();
                     if self.photos.is_empty() || matching == 0 || matching == run.count {
                         return {
@@ -694,7 +639,7 @@ impl Gallery {
                     }
                     let label = self.ai_count_label().unwrap_or_default();
                     run.notes.push(format!(
-                        "search '{WORDS}' matches {matching}, shows {label} with their bursts (cosine {worst:.3} to {best:.3}, threshold {SEARCH_MIN})"
+                        "search '{WORDS}' matches {matching}, shows {label} (cosine {worst:.3} to {best:.3}, threshold {SEARCH_MIN})"
                     ));
                 }
             }
@@ -769,7 +714,7 @@ impl Gallery {
                 }
             }
             Step::PickCard => {
-                // A badge of a burst photo in the lower half of the folder, else any badge.
+                // A badge of a photo in the lower half of the folder, else any badge.
                 let scores: Vec<f32> = self.ai.facts.iter().filter_map(|f| f.score).collect();
                 let low = |id: PhotoId| {
                     self.ai.facts_of(id).and_then(|f| f.score).is_some_and(|s| {
@@ -779,12 +724,10 @@ impl Gallery {
                         )
                     })
                 };
-                let burst = |id: PhotoId| self.ai.facts_of(id).is_some_and(|f| f.burst.is_some());
                 let badges = &self.ai.targets.badges;
                 let pick = badges
                     .iter()
-                    .find(|(id, _)| burst(*id) && low(*id))
-                    .or_else(|| badges.iter().find(|(id, _)| burst(*id)))
+                    .find(|(id, _)| low(*id))
                     .or_else(|| badges.first())
                     .copied();
                 let Some((id, at)) = pick else {
@@ -841,7 +784,6 @@ impl Gallery {
                     let reason = lines
                         .iter()
                         .any(|l| l.starts_with("Likely reason: ") || l == "No clear reason");
-                    let burst_line = lines.iter().any(|l| l.starts_with("Burst: one of "));
                     let problem = if lines
                         .first()
                         .is_none_or(|l| !l.contains("of this folder for visual appeal"))
@@ -853,8 +795,6 @@ impl Gallery {
                         Some("no tags line")
                     } else if lower != reason {
                         Some("reason line where it does not belong, or missing")
-                    } else if facts.burst.is_some() && (!burst_line || self.ai.outlined < 2) {
-                        Some("burst not told or its photos not outlined")
                     } else {
                         None
                     };
@@ -864,11 +804,7 @@ impl Gallery {
                             fail(ctx, format!("card: {problem}: {lines:?}"))
                         };
                     }
-                    run.notes.push(format!(
-                        "card [{}], {} burst photos outlined",
-                        lines.join(" | "),
-                        self.ai.outlined
-                    ));
+                    run.notes.push(format!("card [{}]", lines.join(" | ")));
                 }
             }
             Step::CheckLegend => {
@@ -909,20 +845,8 @@ impl Gallery {
                             .is_some_and(|m| m.kinds.has(k))
                     })
                 };
-                let burst =
-                    |id: &PhotoId| self.ai.facts_of(*id).and_then(|f| f.burst).map(|b| b.group);
                 let arranged = self.ai.arranged_ids();
-                // A photo of that kind brings its whole burst.
-                let bursts: Vec<usize> = arranged
-                    .iter()
-                    .filter(|id| has(id))
-                    .filter_map(burst)
-                    .collect();
-                let expected: Vec<PhotoId> = arranged
-                    .iter()
-                    .copied()
-                    .filter(|id| has(id) || burst(id).is_some_and(|g| bursts.contains(&g)))
-                    .collect();
+                let expected: Vec<PhotoId> = arranged.iter().copied().filter(has).collect();
                 if self.ai_show() != show || ids != expected {
                     return {
                         run.failed = true;
@@ -963,8 +887,7 @@ impl Gallery {
                         )
                     };
                 }
-                // Every drawn badge is of a kind not hidden; with bursts hidden, a photo marked
-                // only as a burst shows no badge.
+                // Every drawn badge is of a kind not hidden.
                 let drawn = &self.ai.targets.badges;
                 let wrong = drawn.iter().any(|(id, _)| {
                     self.ai

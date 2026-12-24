@@ -1,4 +1,4 @@
-//! ROLE: Sortypix AI only. Starts the background analysis, feeds it the open folder, and turns
+//! ROLE: What the optional AI models add. Starts the background analysis, feeds it the open folder, and turns
 //! its results into what the grid shows: marks, suggestions, search and the AI orders.
 //! OWNER: Gallery holds one `Ai`; the analysis threads live in `sortypix_ai::service`.
 //! INVARIANTS: Nothing here blocks the interface: every call is a message or a short lock,
@@ -23,7 +23,7 @@ use search::Search;
 use sortypix_ai::cache::{MODEL_LABEL, cache_root};
 use sortypix_ai::service::{Analyzer, DECODE_EDGE, Decoder, Status};
 use sortypix_ai::vocabulary::VOCABULARY;
-use sortypix_ai::{BURST_SUGGEST, Tag, cosine, search_prompt};
+use sortypix_ai::{Tag, cosine, search_prompt};
 use sortypix_app::catalog::PhysicalPhoto;
 use sortypix_core::PhotoId;
 use std::collections::HashMap;
@@ -31,7 +31,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use suggest::{Marks, suggest};
-use view::{Arrangement, Burst, Facts, Order, matched};
+pub(crate) use view::Order;
+use view::{Arrangement, Facts, matched};
 
 /// Without any preview to wait for (empty screen, empty folder), the model loads after this.
 const START_DELAY: Duration = Duration::from_secs(2);
@@ -49,6 +50,8 @@ pub(crate) const SEARCH_ID: &str = "sortypix-ai-search";
 /// What the interface can offer.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum State {
+    /// No models on this computer: nothing of the AI is shown or run.
+    Absent,
     /// The model is not loaded yet.
     Starting,
     Ready,
@@ -102,13 +105,13 @@ pub struct Ai {
     /// Started by [`Ai::poll`]; `None` until then.
     pub(crate) analyzer: Option<Analyzer>,
     cache_root: PathBuf,
-    /// Where the models are read from, resolved once (reported by the benchmark).
-    models: PathBuf,
+    /// Where the models are read from, resolved once; `None` without models.
+    models: Option<PathBuf>,
     created: Instant,
     /// One per folder opened: results of a previous folder never mix with this one.
     generation: u64,
     /// Paths and capture times last given to the analyzer, in grid order.
-    sent: Vec<(PathBuf, Option<i64>)>,
+    sent: Vec<PathBuf>,
     /// A folder was opened, or files were forgotten, and its list not sent since (even an
     /// empty or unchanged one must be).
     opened: bool,
@@ -120,6 +123,9 @@ pub struct Ai {
     rank: Option<(sortypix_app::order::FileOrder, Vec<usize>)>,
     /// What the analysis knows of each photo of `base`.
     facts: Vec<Facts>,
+    /// The series of each photo of `base` when the grid was last arranged (all `None` when
+    /// photos are not grouped).
+    series: Vec<Option<usize>>,
     /// Tags of each photo of `base` (`None` until it is analysed).
     tags: Vec<Option<Arc<[Tag]>>>,
     /// Photos of `base` carrying each word of the vocabulary.
@@ -154,8 +160,7 @@ pub struct Ai {
     /// The photo under the pointer on the grid, and the card photo's cell, this frame.
     pub(crate) hovered: Option<PhotoId>,
     card_cell: Option<egui::Rect>,
-    /// Photos outlined as the card's burst this frame, and the card's lines (diagnostic).
-    pub(crate) outlined: usize,
+    /// The card's lines (diagnostic).
     pub(crate) card_lines: Vec<String>,
     /// The legend of the marks was drawn (diagnostic).
     pub(crate) legend_drawn: bool,
@@ -166,16 +171,6 @@ pub struct Ai {
     taskbar: taskbar::Taskbar,
     /// The taskbar button took a progress value at least once (diagnostic).
     pub(crate) taskbar_progressed: bool,
-}
-
-/// The models: `models/` beside the executable (installed copy), else the ai-dev folder
-/// (`SORTYPIX_AI_DIR`, else the cache root), as `sortypix_ai::models_dir` resolves it.
-fn models_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("models")))
-        .filter(|dir| dir.is_dir())
-        .unwrap_or_else(sortypix_ai::models_dir)
 }
 
 /// The mean probability of the `wanted` words on a photo with `tags`, `None` when one is missing
@@ -192,22 +187,23 @@ fn tag_match(tags: Option<&[Tag]>, wanted: &[u16]) -> Option<f32> {
 /// Sends `photos` (grid order first) to the analyzer when the list changed (photos, order, or
 /// capture times once the metadata is read), or when a folder was just opened.
 fn observe(
-    sent: &mut Vec<(PathBuf, Option<i64>)>,
+    sent: &mut Vec<PathBuf>,
     opened: &mut bool,
     analyzer: Option<&Analyzer>,
     generation: u64,
     photos: &[&PhysicalPhoto],
 ) {
     let changed = sent.len() != photos.len()
-        || sent.iter().zip(photos).any(|((path, time), photo)| {
-            *time != photo.capture_time || path != photo.display_source(false)
-        });
+        || sent
+            .iter()
+            .zip(photos)
+            .any(|(path, photo)| path != photo.display_source(false));
     if !changed && !*opened {
         return;
     }
     *sent = photos
         .iter()
-        .map(|p| (p.display_source(false).to_path_buf(), p.capture_time))
+        .map(|p| p.display_source(false).to_path_buf())
         .collect();
     if let Some(analyzer) = analyzer {
         *opened = false;
@@ -219,12 +215,15 @@ impl Ai {
     /// Call once the interface, preview and file threads exist: they keep the normal priority,
     /// the analysis threads started later run below them.
     pub fn new(cache_dir: &Path, cc: &eframe::CreationContext<'_>) -> Ai {
-        sortypix_app::decode::start_shared_threads();
-        sortypix_ai::priority::favour_interface();
+        let models = sortypix_ai::installed_models();
+        if models.is_some() {
+            sortypix_app::decode::start_shared_threads();
+            sortypix_ai::priority::favour_interface();
+        }
         Ai {
             analyzer: None,
             cache_root: cache_root(cache_dir, MODEL_LABEL),
-            models: models_dir(),
+            models,
             created: Instant::now(),
             generation: 0,
             sent: Vec::new(),
@@ -233,6 +232,7 @@ impl Ai {
             base_turns: Vec::new(),
             rank: None,
             facts: Vec::new(),
+            series: Vec::new(),
             tags: Vec::new(),
             tag_counts: vec![0; VOCABULARY.len()],
             completion_hovered: false,
@@ -254,7 +254,6 @@ impl Ai {
             card: None,
             hovered: None,
             card_cell: None,
-            outlined: 0,
             card_lines: Vec::new(),
             legend_drawn: false,
             hidden: Kinds::default(),
@@ -271,13 +270,16 @@ impl Ai {
         if self.analyzer.is_some() || !due {
             return;
         }
+        let Some(models) = self.models.clone() else {
+            return;
+        };
         // The application's own decoder (EXIF orientation, reduced JPEG decode), without the
         // preview cache: a 448 px image is used once, its embedding is what is kept.
         let decode: Decoder = Arc::new(|path: &Path| {
             let image = sortypix_app::decode::decode(path, Some(DECODE_EDGE)).ok()?;
             Some((image.rgba, image.width, image.height))
         });
-        let analyzer = Analyzer::start(self.models.clone(), self.cache_root.clone(), decode);
+        let analyzer = Analyzer::start(models, self.cache_root.clone(), decode);
         if self.generation > 0 {
             analyzer.set_folder(self.generation, self.sent.clone());
             self.opened = false;
@@ -303,7 +305,15 @@ impl Ai {
         }
     }
 
+    /// The models are here and nothing says they cannot run.
+    pub(crate) fn available(&self) -> bool {
+        !matches!(self.state(), State::Absent | State::Off(_))
+    }
+
     pub(crate) fn state(&self) -> State {
+        if self.models.is_none() {
+            return State::Absent;
+        }
         match self.analyzer.as_ref().map(Analyzer::status) {
             None | Some(Status::Loading) => State::Starting,
             Some(Status::Ready) => State::Ready,
@@ -324,6 +334,11 @@ impl Ai {
         self.base_turns = turns;
         self.rank = None;
         self.stamp = None;
+    }
+
+    /// The last snapshot, in capture order.
+    pub(crate) fn photos(&self) -> &[PhysicalPhoto] {
+        &self.base
     }
 
     /// Photos in the folder (shown or not).
@@ -358,7 +373,6 @@ impl Ai {
             .as_deref()
             .filter(|a| current && a.generation == self.generation);
         let mut index: HashMap<&Path, usize> = HashMap::new();
-        let mut bursts: Vec<Option<Burst>> = Vec::new();
         let mut ranks: Vec<Option<usize>> = Vec::new();
         if let Some(a) = analysis {
             index = a
@@ -367,17 +381,6 @@ impl Ai {
                 .enumerate()
                 .map(|(i, p)| (p.as_path(), i))
                 .collect();
-            bursts = vec![None; a.paths.len()];
-            for (group, members) in a.bursts.iter().enumerate() {
-                for &m in members {
-                    if let Some(slot) = bursts.get_mut(m) {
-                        *slot = Some(Burst {
-                            group,
-                            size: members.len(),
-                        });
-                    }
-                }
-            }
             ranks = vec![None; a.paths.len()];
             for (rank, &i) in a.coverage.iter().enumerate() {
                 if let Some(slot) = ranks.get_mut(i) {
@@ -426,7 +429,6 @@ impl Ai {
                     off_topic: analysis
                         .zip(at)
                         .and_then(|(a, i)| a.outliers.get(i).copied()),
-                    burst: at.and_then(|i| bursts.get(i).copied().flatten()),
                     coverage: at.and_then(|i| ranks.get(i).copied().flatten()),
                     similarity,
                     matched: matched(query.map(|_| similarity), tag_match),
@@ -451,6 +453,7 @@ impl Ai {
         how: Arrangement,
         percent: u32,
         show: Option<Kind>,
+        series: &crate::scenes::Series,
     ) -> (Vec<PhysicalPhoto>, Vec<u8>) {
         let file = how.order.file().filter(|_| how.order.ranked());
         if let Some(file) = file
@@ -466,15 +469,15 @@ impl Ai {
             self.rank = Some((file, rank));
         }
         let rank = self.rank.as_ref().map_or(&[][..], |(_, rank)| rank);
-        self.arranged_view = view::arrange_ranked(&self.facts, how, rank);
+        self.series = self.base.iter().map(|p| series.of(p.id)).collect();
+        self.arranged_view = view::arrange_ranked(&self.facts, |i| self.series[i], how, rank);
         self.arranged = self.revision;
         self.remark(percent);
         let base = &self.base;
-        let facts = &self.facts;
         self.view = filters::apply(
             &self.arranged_view,
             |i| base[i].id.0,
-            |i| facts[i].burst.map(|b| b.group),
+            |i| self.series[i],
             &self.marks,
             show,
         );
@@ -506,14 +509,16 @@ impl Ai {
         )
     }
 
-    /// Recomputes the marks of the arranged photos (before the "show only" filter).
+    /// Recomputes the marks of the arranged photos (before the "show only" filter). A photo of a
+    /// series is judged beside the others, never suggested from the grid, where it may be hidden.
     fn remark(&mut self, percent: u32) {
         let shown: Vec<(PhotoId, Facts)> = self
             .arranged_view
             .iter()
+            .filter(|&&i| self.series[i].is_none())
             .map(|&i| (self.base[i].id, self.facts[i]))
             .collect();
-        self.marks = suggest(&shown, percent, BURST_SUGGEST);
+        self.marks = suggest(&shown, percent);
     }
 
     /// Advances the search; true when the applied query changed.
@@ -531,6 +536,9 @@ impl Ai {
     /// something to show (its start, its progress, a search answer), the interface comes
     /// back at the refresh pace; once it is done, nothing wakes it.
     fn schedule_repaint(&self, ctx: &egui::Context, now: Instant) {
+        if self.models.is_none() {
+            return;
+        }
         let Some(analyzer) = &self.analyzer else {
             ctx.request_repaint_after(START_DELAY.saturating_sub(self.created.elapsed()));
             return;
@@ -575,14 +583,6 @@ impl Ai {
             .copied()
     }
 
-    /// The photo `id` belongs to the burst of the open card (the card's photo included).
-    fn in_card_burst(&self, id: PhotoId) -> bool {
-        let group = |id: PhotoId| self.facts_of(id).and_then(|f| f.burst).map(|b| b.group);
-        self.card
-            .and_then(group)
-            .is_some_and(|g| group(id) == Some(g))
-    }
-
     /// Photos of the arranged view before the "show only" filter, in display order.
     pub(crate) fn arranged_ids(&self) -> Vec<PhotoId> {
         self.arranged_view
@@ -597,7 +597,6 @@ impl Ai {
         self.targets.badges.clear();
         self.hovered = None;
         self.card_cell = None;
-        self.outlined = 0;
     }
 
     /// What the taskbar button shows now (diagnostic).
@@ -647,9 +646,9 @@ impl Ai {
         format!("{status} {done}/{total}")
     }
 
-    /// The models folder in use: the installed copy beside the executable, or ai-dev.
-    pub(crate) fn models(&self) -> &Path {
-        &self.models
+    /// The models folder in use.
+    pub(crate) fn models(&self) -> Option<&Path> {
+        self.models.as_deref()
     }
 
     /// Photos analysed or skipped so far in the open folder.
@@ -670,7 +669,7 @@ impl Gallery {
     /// How the grid is arranged now (an AI order falls back to capture order without a model).
     fn ai_arrangement(&self) -> Arrangement {
         let mut order = prefs::order(&self.settings);
-        if order.needs_model() && matches!(self.ai.state(), State::Off(_)) {
+        if order.needs_model() && !self.ai.available() {
             order = Order::from_file(self.settings.order);
         }
         let searching = self.ai.search.active();
@@ -683,7 +682,7 @@ impl Gallery {
 
     /// The "show only" filter in force (none without a model, like the AI orders).
     pub(crate) fn ai_show(&self) -> Option<Kind> {
-        prefs::show(&self.settings).filter(|_| !matches!(self.ai.state(), State::Off(_)))
+        prefs::show(&self.settings).filter(|_| self.ai.available())
     }
 
     /// Shows the current view of the snapshot, keeping the selected photo when it stays.
@@ -692,21 +691,17 @@ impl Gallery {
         let how = self.ai_arrangement();
         let percent = prefs::suggest_percent(&self.settings);
         let show = self.ai_show();
-        let (photos, turns) = self.ai.arrange(how, percent, show);
-        self.photos = photos;
-        self.turns = turns;
-        self.layout.invalidate();
-        self.hide_in_flight();
+        let series = self.shown_series();
+        let (photos, turns) = self.ai.arrange(how, percent, show, &series);
+        self.show(photos, turns);
         self.selected = previous
             .and_then(|id| self.photos.iter().position(|p| p.id == id))
             .unwrap_or(self.selected)
             .min(self.photos.len().saturating_sub(1));
     }
 
-    /// The worker sent a snapshot: `photos` and `turns` hold it in capture order.
-    pub(crate) fn ai_snapshot(&mut self) {
-        let photos = std::mem::take(&mut self.photos);
-        let turns = std::mem::take(&mut self.turns);
+    /// The worker sent a snapshot (capture order).
+    pub(crate) fn ai_snapshot(&mut self, photos: Vec<PhysicalPhoto>, turns: Vec<u8>) {
         self.ai.set_base(photos, turns);
         self.ai.refresh(true, Instant::now());
         self.ai_arrange();
@@ -746,8 +741,7 @@ impl Gallery {
         }
     }
 
-    /// Paints the mark of the photo `id` over its cell, outlines it when it belongs to the
-    /// card's burst; a click on its badge opens its card.
+    /// Paints the mark of the photo `id` over its cell, a click on its badge opens its card.
     pub(crate) fn ai_mark(
         &mut self,
         ui: &egui::Ui,
@@ -761,10 +755,6 @@ impl Gallery {
         }
         if self.ai.card == Some(id) {
             self.ai.card_cell = Some(rect);
-        }
-        if self.ai.in_card_burst(id) {
-            marks::sibling(ui, rect);
-            self.ai.outlined += 1;
         }
         let mark = self.ai.marks.by_id.get(&id.0);
         let tip = self.ai.card != Some(id);

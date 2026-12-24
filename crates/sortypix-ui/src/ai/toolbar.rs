@@ -1,6 +1,6 @@
-//! ROLE: Sortypix AI only. Toolbar controls of the design board (2026-10-22, all A1): "Suggest"
+//! ROLE: With the AI models only. Toolbar controls of the design board (2026-10-22, all A1): "Suggest"
 //! slider and "Reject suggested (n)", search field, order menu, progress line, "AI off".
-//! OWNER: `Gallery::toolbar` calls these from its right-to-left row, behind `cfg(feature = "ai")`.
+//! OWNER: `Gallery::toolbar` calls these from its right-to-left row.
 //! INVARIANTS: "Reject suggested" goes through `Gallery::decide`: one gesture, one Ctrl+Z.
 //! Controls that do not fit are left out, the button last.
 use super::filters::{self, Kind};
@@ -66,7 +66,7 @@ impl Gallery {
     pub(crate) fn ai_controls(&mut self, ui: &mut egui::Ui, busy: bool) {
         self.ai.room = super::Room::default();
         self.ai.targets.reject = None;
-        if self.viewer {
+        if self.viewer || self.ai.state() == State::Absent {
             return;
         }
         if let State::Off(why) = self.ai.state() {
@@ -362,7 +362,8 @@ impl Gallery {
     /// The order menu, in place of Sortypix's oldest/newest toggle.
     pub(crate) fn ai_order_menu(&mut self, ui: &mut egui::Ui) {
         let how = self.ai_arrangement();
-        let model = !matches!(self.ai.state(), State::Off(_));
+        let model = self.ai.available();
+        let absent = self.ai.state() == State::Absent;
         let current = if how.searching && how.best_match {
             t("Best match")
         } else {
@@ -377,6 +378,7 @@ impl Gallery {
         let show = self.ai_show();
         let hidden = prefs::hidden(&self.settings);
         let tip = match show {
+            None if absent => format!("{} · {}", current, t("Change the order")),
             Some(kind) => tf(
                 "{order}, {show} · Change the order or what is shown",
                 &[
@@ -404,6 +406,16 @@ impl Gallery {
             ui.spacing_mut().button_padding = egui::vec2(10., 4.);
             ui.spacing_mut().item_spacing.y = 2.;
             let entry = crate::toolbar::menu_entry;
+            if absent {
+                for order in Order::ALL.into_iter().filter(|o| !o.needs_model()) {
+                    let (clicked, at) = entry(ui, order.label(), how.order == order, true);
+                    entries.push((Some(order), at));
+                    if clicked {
+                        chosen = Some(Some(order));
+                    }
+                }
+                return;
+            }
             let (clicked, at) = entry(
                 ui,
                 t("Best match (while searching)"),
@@ -430,12 +442,7 @@ impl Gallery {
                     .small()
                     .color(theme::DIM),
             );
-            for kind in [
-                None,
-                Some(Kind::Low),
-                Some(Kind::OffTopic),
-                Some(Kind::Burst),
-            ] {
+            for kind in [None, Some(Kind::Low), Some(Kind::OffTopic)] {
                 let (clicked, at) = entry(ui, filters::show_label(kind), show == kind, model);
                 shows.push((kind, at));
                 if clicked {
@@ -482,6 +489,7 @@ impl Gallery {
         }
         self.ai_arrange();
         self.selected = 0;
+        self.grid_scroll_to_focus = true;
     }
 
     /// The 2 px progress line over the toolbar's separator while photos are analysed.

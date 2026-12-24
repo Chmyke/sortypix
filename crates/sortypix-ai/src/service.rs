@@ -4,14 +4,11 @@
 //! photos in grid order: the cached record when there is one, else decode (through the caller's
 //! closure), [`preprocess`], embed, score and store. The pilot gathers the results of the
 //! current generation and, when new photos are analysed, recomputes the folder analyses
-//! (off-topic scores, bursts, coverage order). Every thread here runs below the interface (see
+//! (off-topic scores, coverage order). Every thread here runs below the interface (see
 //! [`crate::priority`]). Nothing panics on a missing model, an unreadable file or a bad image:
 //! the analysis becomes unavailable or skips the photo, and sorting carries on.
 
-use crate::analysis::{
-    BURST_MAX_GAP_S, BURST_THRESHOLD, BURST_WINDOW, OFF_TOPIC_K, OUTLIER_LIMIT, bursts,
-    coverage_order_with_outliers, outliers,
-};
+use crate::analysis::{OFF_TOPIC_K, OUTLIER_LIMIT, coverage_order_with_outliers, outliers};
 use crate::cache::{ContentKey, DEFAULT_BUDGET, EmbeddingCache, MODEL_LABEL, Record};
 use crate::engine::{DEFAULT_PRECISION, Embedding, Engine, recommended_threads};
 use crate::error::AiError;
@@ -62,8 +59,6 @@ pub struct FolderAnalysis {
     /// Off-topic score of each photo (`outliers` with `OFF_TOPIC_K`); empty above
     /// `OUTLIER_LIMIT` photos, where it is not computed.
     pub outliers: Vec<f32>,
-    /// Bursts in shooting order (capture time, else file name), two photos or more each.
-    pub bursts: Vec<Vec<usize>>,
     /// Coverage order, off-topic photos last (`coverage_order_with_outliers`).
     pub coverage: Vec<usize>,
     /// Likely reason of a low score for each photo (`reasons::folder_reasons`); empty when
@@ -125,7 +120,7 @@ impl Model for Engine {
 type Loader = Box<dyn FnOnce() -> Result<Arc<dyn Model>, AiError> + Send>;
 
 enum Message {
-    SetFolder(u64, Vec<(PathBuf, Option<i64>)>),
+    SetFolder(u64, Vec<PathBuf>),
     Forget(Vec<PathBuf>),
     Done {
         generation: u64,
@@ -225,11 +220,10 @@ impl Analyzer {
         Analyzer { shared, messages }
     }
 
-    /// Replaces the photos to analyse, in grid order, with their EXIF capture times in
-    /// seconds. A new `generation` (a folder opened) drops everything known of the previous
+    /// Replaces the photos to analyse, in grid order. A new `generation` (a folder opened) drops everything known of the previous
     /// one, results still on their way included; the same generation (photos sorted out,
     /// order changed) keeps what was analysed and queues only the rest.
-    pub fn set_folder(&self, generation: u64, photos: Vec<(PathBuf, Option<i64>)>) {
+    pub fn set_folder(&self, generation: u64, photos: Vec<PathBuf>) {
         let _ = self.messages.send(Message::SetFolder(generation, photos));
     }
 
@@ -306,8 +300,8 @@ struct Pilot {
     cache: Arc<EmbeddingCache>,
     decode: Decoder,
     generation: u64,
-    /// Photos of the current folder, grid order, with capture times.
-    photos: Vec<(PathBuf, Option<i64>)>,
+    /// Photos of the current folder, grid order.
+    photos: Vec<PathBuf>,
     members: HashSet<PathBuf>,
     failed: HashSet<PathBuf>,
     /// New results since the last folder analyses.
@@ -395,7 +389,7 @@ impl Pilot {
         }
     }
 
-    fn set_folder(&mut self, generation: u64, photos: Vec<(PathBuf, Option<i64>)>) {
+    fn set_folder(&mut self, generation: u64, photos: Vec<PathBuf>) {
         let fresh = generation != self.generation;
         if fresh {
             self.generation = generation;
@@ -411,7 +405,7 @@ impl Pilot {
             );
             drop(previous);
         }
-        self.members = photos.iter().map(|(path, _)| path.clone()).collect();
+        self.members = photos.iter().cloned().collect();
         // A photo that left the folder (kept, rejected) may come back (undo): what failed while
         // it was moving is tried again then.
         let members = &self.members;
@@ -435,17 +429,13 @@ impl Pilot {
             let todo: VecDeque<PathBuf> = self
                 .photos
                 .iter()
-                .map(|(path, _)| path)
                 .filter(|path| {
                     !analysed(path) && !in_flight.contains(&(generation, (*path).clone()))
                 })
                 .cloned()
                 .collect();
             queue.todo = todo;
-            self.photos
-                .iter()
-                .filter(|(path, _)| analysed(path))
-                .count()
+            self.photos.iter().filter(|path| analysed(path)).count()
         };
         self.shared.work.notify_all();
         *lock(&self.shared.progress) = (done, self.photos.len());
@@ -513,7 +503,7 @@ impl Pilot {
     fn analyse(&mut self) {
         let started = Instant::now();
         self.dirty = false;
-        let (paths, items, times) = {
+        let (paths, items) = {
             let results = self
                 .shared
                 .results
@@ -521,22 +511,19 @@ impl Pilot {
                 .unwrap_or_else(|e| e.into_inner());
             let mut paths = Vec::new();
             let mut items = Vec::new();
-            let mut times = Vec::new();
-            for (path, time) in &self.photos {
+            for path in &self.photos {
                 if let Some(record) = results.records.get(path) {
                     paths.push(path.clone());
                     items.push(record.embedding);
-                    times.push(*time);
                 }
             }
-            (paths, items, times)
+            (paths, items)
         };
         let (done, total) = *lock(&self.shared.progress);
         let analysis = folder_analysis(
             self.generation,
             paths,
             &items,
-            &times,
             done == total,
             self.probes.as_ref(),
         );
@@ -546,12 +533,11 @@ impl Pilot {
     }
 }
 
-/// Off-topic scores, bursts and coverage order of `items` (grid order, capture times beside).
+/// Off-topic scores and coverage order of `items` (grid order).
 fn folder_analysis(
     generation: u64,
     paths: Vec<PathBuf>,
     items: &[Embedding],
-    times: &[Option<i64>],
     complete: bool,
     probes: Option<&ReasonProbes>,
 ) -> FolderAnalysis {
@@ -560,22 +546,8 @@ fn folder_analysis(
     } else {
         Vec::new()
     };
-    // Shooting order: photos with a capture time by that time, then the others by file name.
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by(|&a, &b| {
-        (times[a].is_none(), times[a], &paths[a]).cmp(&(times[b].is_none(), times[b], &paths[b]))
-    });
-    let seconds: Vec<Option<f64>> = times.iter().map(|t| t.map(|s| s as f64)).collect();
     FolderAnalysis {
         generation,
-        bursts: bursts(
-            items,
-            &order,
-            &seconds,
-            BURST_THRESHOLD,
-            BURST_MAX_GAP_S,
-            BURST_WINDOW,
-        ),
         coverage: coverage_order_with_outliers(items, &z, COVERAGE_SEED),
         outliers: z,
         reasons: probes.map_or_else(Vec::new, |p| folder_reasons(p, items)),
@@ -770,7 +742,7 @@ mod tests {
             Status::Unavailable(message) => assert!(message.contains("missing"), "{message}"),
             other => panic!("expected Unavailable, got {other:?}"),
         }
-        analyzer.set_folder(1, vec![(dir.path().join("a.jpg"), None)]);
+        analyzer.set_folder(1, vec![dir.path().join("a.jpg")]);
         assert!(analyzer.embed_text("a dog").recv().unwrap().is_err());
         assert_eq!(analyzer.progress(), (0, 0));
     }
@@ -787,7 +759,7 @@ mod tests {
         std::fs::write(&bad, b"not three bytes").unwrap();
         let gone = dir.path().join("gone.jpg");
         let list = [&c, &a, &b, &bad, &gone];
-        analyzer.set_folder(1, list.iter().map(|p| ((*p).clone(), None)).collect());
+        analyzer.set_folder(1, list.iter().map(|p| (*p).clone()).collect());
         let analysis = complete(&analyzer, 1, 3);
         assert_eq!(analyzer.progress(), (5, 5));
         assert_eq!(analysis.paths, [c.clone(), a.clone(), b.clone()]);
@@ -812,7 +784,7 @@ mod tests {
         let photos: Vec<PathBuf> = (0..12)
             .map(|n| photo(dir.path(), &format!("{n:02}.jpg"), [n as u8 * 10, 0, 0]))
             .collect();
-        analyzer.set_folder(1, photos.iter().map(|p| (p.clone(), None)).collect());
+        analyzer.set_folder(1, photos.clone());
         let analysis = complete(&analyzer, 1, 12);
         assert_eq!(analyzer.progress(), (12, 12));
         assert_eq!(analysis.paths, photos);
@@ -833,13 +805,13 @@ mod tests {
         // Sorted out while the analysis starts: the file is gone when it is read.
         let away = dir.path().join("away.jpg");
         std::fs::rename(&a, &away).unwrap();
-        analyzer.set_folder(1, vec![(a.clone(), None)]);
+        analyzer.set_folder(1, vec![a.clone()]);
         wait("the failure", || analyzer.results().failed == 1);
         // The snapshot without it, then the undo brings it back.
         analyzer.set_folder(1, Vec::new());
         wait("the failure forgotten", || analyzer.results().failed == 0);
         std::fs::rename(&away, &a).unwrap();
-        analyzer.set_folder(1, vec![(a.clone(), None)]);
+        analyzer.set_folder(1, vec![a.clone()]);
         complete(&analyzer, 1, 1);
         assert!(analyzer.results().records.contains_key(&a));
         assert_eq!(analyzer.results().failed, 0);
@@ -854,7 +826,7 @@ mod tests {
         let a = photo(dir.path(), "a.jpg", [10, 0, 0]);
         let b = photo(dir.path(), "b.jpg", [0, 0, 0]);
         std::fs::write(&b, "half a photo").unwrap();
-        let list = vec![(a.clone(), None), (b.clone(), None)];
+        let list = vec![a.clone(), b.clone()];
         analyzer.set_folder(1, list.clone());
         complete(&analyzer, 1, 1);
         let old = analyzer.results().records[&a];
@@ -882,7 +854,7 @@ mod tests {
         let a = photo(dir.path(), "a.jpg", [10, 0, 0]);
         let first = Fake::new();
         let analyzer = start(&first, &cache);
-        analyzer.set_folder(1, vec![(a.clone(), None)]);
+        analyzer.set_folder(1, vec![a.clone()]);
         complete(&analyzer, 1, 1);
         let record = analyzer.results().records[&a];
         drop(analyzer);
@@ -892,7 +864,7 @@ mod tests {
         std::fs::rename(&a, &moved).unwrap();
         let second = Fake::new();
         let analyzer = start(&second, &cache);
-        analyzer.set_folder(1, vec![(moved.clone(), None)]);
+        analyzer.set_folder(1, vec![moved.clone()]);
         complete(&analyzer, 1, 1);
         assert_eq!(analyzer.results().records[&moved], record);
         assert_eq!(second.calls.load(Ordering::SeqCst), 0);
@@ -908,10 +880,10 @@ mod tests {
         let analyzer = start(&fake, &dir.path().join("cache"));
         let old = photo(dir.path(), "old.jpg", [10, 0, 0]);
         let new = photo(dir.path(), "new.jpg", [20, 0, 0]);
-        analyzer.set_folder(1, vec![(old.clone(), None)]);
+        analyzer.set_folder(1, vec![old.clone()]);
         wait_entered.recv().unwrap();
         // The old photo is being embedded when the other folder opens.
-        analyzer.set_folder(2, vec![(new.clone(), None)]);
+        analyzer.set_folder(2, vec![new.clone()]);
         release.send(()).unwrap();
         let analysis = complete(&analyzer, 2, 1);
         assert_eq!(analysis.paths, std::slice::from_ref(&new));
@@ -930,33 +902,13 @@ mod tests {
         let analyzer = start(&fake, &dir.path().join("cache"));
         let a = photo(dir.path(), "a.jpg", [10, 0, 0]);
         let b = photo(dir.path(), "b.jpg", [20, 0, 0]);
-        analyzer.set_folder(7, vec![(a.clone(), None), (b.clone(), None)]);
+        analyzer.set_folder(7, vec![a.clone(), b.clone()]);
         complete(&analyzer, 7, 2);
         // `a` was sorted out of the folder.
-        analyzer.set_folder(7, vec![(b.clone(), None)]);
+        analyzer.set_folder(7, vec![b.clone()]);
         let analysis = complete(&analyzer, 7, 1);
         assert_eq!(analysis.paths, std::slice::from_ref(&b));
         assert_eq!(analyzer.progress(), (1, 1));
         assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn bursts_need_close_capture_times() {
-        let dir = tempfile::tempdir().unwrap();
-        let fake = Fake::new();
-        let analyzer = start(&fake, &dir.path().join("cache"));
-        // Same colour, same embedding: only the capture times tell the bursts apart.
-        let names = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"];
-        let paths: Vec<PathBuf> = names
-            .iter()
-            .map(|n| photo(dir.path(), n, [10, 20, 30]))
-            .collect();
-        // Grid order differs from shooting order; e has no capture time.
-        let times = [Some(1000), Some(500), Some(1004), Some(503), None];
-        analyzer.set_folder(1, paths.iter().cloned().zip(times).collect::<Vec<_>>());
-        let analysis = complete(&analyzer, 1, 5);
-        // Shooting order: b (500), d (503), a (1000), c (1004), then e (no time, which joins
-        // on similarity alone).
-        assert_eq!(analysis.bursts, [vec![1, 3], vec![0, 2, 4]]);
     }
 }

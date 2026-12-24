@@ -39,7 +39,6 @@ pub struct Benchmark {
     /// Frames can still run while Close is pending; the verdict is written once.
     reported: bool,
     /// Sortypix AI: the analysis state, photos done and time when the measure started.
-    #[cfg(feature = "ai")]
     ai_start: (String, usize, Instant),
 }
 impl Benchmark {
@@ -56,7 +55,6 @@ impl Benchmark {
             scroll: 0.,
             opening: OpeningMetrics::default(),
             reported: false,
-            #[cfg(feature = "ai")]
             ai_start: (String::new(), 0, Instant::now()),
         }
     }
@@ -98,9 +96,8 @@ impl crate::gallery::Gallery {
             if !self.textures.settled() {
                 return;
             }
-            // Sortypix AI measures while the analysis runs: wait for its first photos.
-            #[cfg(feature = "ai")]
-            {
+            // With models, the measure is taken while the analysis runs: wait for its first photos.
+            if self.ai.models().is_some() {
                 if !self.ai.analysing() {
                     return;
                 }
@@ -116,6 +113,7 @@ impl crate::gallery::Gallery {
                 })
                 .collect();
             self.turns = vec![0; 50000];
+            self.scenes = (0..50000).map(|n| n..n + 1).collect();
             self.layout.invalidate();
             b.open_ms = start.elapsed().as_secs_f64() * 1000.;
             b.last = Instant::now();
@@ -171,22 +169,21 @@ impl crate::gallery::Gallery {
             self.textures.animated,
         );
         // The analysis must still be running when the measure ends, or it proved nothing.
-        #[cfg(feature = "ai")]
-        let (text, analysing) = {
+        let (text, analysing) = if let Some(models) = self.ai.models() {
             let (start, done, at) = &b.ai_start;
             let analysed = self.ai.done().saturating_sub(*done);
             let rate = analysed as f64 / at.elapsed().as_secs_f64().max(1e-3);
             (
                 format!(
                     "{text}AI models: {}\nAI analysis at start: {start}\nAI analysis at end: {}\nAI analysis during the measure: {analysed} photos, {rate:.1} photos/s\n",
-                    self.ai.models().display(),
+                    models.display(),
                     self.ai.describe()
                 ),
                 self.ai.analysing(),
             )
+        } else {
+            (text, true)
         };
-        #[cfg(not(feature = "ai"))]
-        let analysing = true;
         let _ = std::fs::create_dir_all(&b.folder);
         let _ = std::fs::write(b.folder.join("performance.txt"), &text);
         let scale = std::env::var("SORTYPIX_BUDGET_SCALE")

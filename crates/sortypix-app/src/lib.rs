@@ -9,9 +9,11 @@ pub mod engine;
 pub mod metadata;
 pub mod order;
 pub mod rotation;
+pub mod series;
 pub mod settings;
 #[cfg(windows)]
 pub mod shell_thumbnail;
+pub mod similar;
 pub mod storage;
 pub mod thumbnail_cache;
 #[cfg(windows)]

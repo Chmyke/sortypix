@@ -20,7 +20,9 @@ pub struct Settings {
     pub window: Option<Window>,
     pub thumbnail_size: f32,
     pub swapped: bool,
-    /// Mirror of `order == Newest`, for the versions before `order` (both editions read it).
+    /// Photos of one scene taken in a row are shown and sorted together.
+    pub group_series: bool,
+    /// Mirror of `order == Newest`, for the versions before `order`.
     pub newest_first: bool,
     #[serde(deserialize_with = "lenient_order")]
     pub order: crate::order::FileOrder,
@@ -28,8 +30,8 @@ pub struct Settings {
     /// Interface language chosen by the person ("en", "fr"); none until they choose, then the
     /// installer's or the system's language applies.
     pub language: Option<String>,
-    /// Fields this build does not know (those of Sortypix AI, of a later version), written
-    /// back unchanged so both editions can share one settings file.
+    /// Fields this build does not know (those of the AI tools, of a later version), written
+    /// back unchanged: going back and forth between versions loses nothing.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -194,6 +196,7 @@ impl Default for Settings {
             window: None,
             thumbnail_size: 190.0,
             swapped: false,
+            group_series: true,
             newest_first: false,
             order: crate::order::FileOrder::Oldest,
             shortcuts: BTreeMap::new(),

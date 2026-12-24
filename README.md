@@ -3,27 +3,32 @@
 Sort thousands of photos fast: keep the good ones, set the rest aside.
 Desktop app for Windows and Linux, written in Rust. Download and demos: https://mickaelmancini.com/sortypix/
 
-Version 0.4.1 for Windows, and for Linux (x86_64 and ARM64); Sortypix AI 0.4.1 beta for Windows. English interface, offline, free and open source (MIT).
-
-> **Two separate apps, pick one.** **Sortypix** is the light sorter (about 5 MB, Windows and
-> Linux): you decide everything yourself. **Sortypix AI** (beta) is a separate, heavier app (about
-> 400 MB, Windows only): Sortypix plus a model on your own computer that suggests which photos to
-> set aside. Both install side by side and never touch each other.
-> [Which one is for me?](#sortypix-or-sortypix-ai)
+Version 0.5.0 for Windows, and for Linux (x86_64 and ARM64). English and French interface, offline, free and open source (MIT).
 
 Open one folder, then left-click to keep or right-click to reject. Photos move into
 `rejected/` and `keep/`; nothing is deleted or overwritten. Swap mouse buttons using the mouse icon or the shortcut editor.
+
+**One decision per scene.** Several shots of the same thing in a row show as one stack in the
+grid. Click it: they stand side by side, the sharpest is already outlined, the blurred ones are
+named. Click the one you like: it goes to `keep/`, the others to `rejected/`, in one gesture (one
+Ctrl+Z puts them all back). Shift+click keeps several, right-click rejects them all
+(nothing in a stack is decided before you see it), and G shows every photo on its own again. This needs no model: it compares small images on your
+computer.
+
 RAW + JPEG pairs stay together. Identical copies are set aside automatically.
 
 | Shortcut | Action |
 |---|---|
-| Up / Down arrows | Keep / reject |
+| Up / Down arrows | Keep / reject (in a series: keep the outlined shot / reject them all) |
+| 1 to 9 | In a series: keep that shot, reject the others |
+| Space or Shift+click | In a series: mark several shots to keep |
 | Left / Right arrows | Previous / next photo |
 | Ctrl+click or middle click | Reject through this photo |
 | Ctrl+Z | Undo the whole last gesture, across folders, until the app closes |
 | Enter / Escape | Full screen / grid |
-| Z | Fit / 100% |
-| R / Shift+R | Rotate the view clockwise / counterclockwise |
+| Z | Fit / 100% (in a series: magnifier on every shot at once) |
+| G | Group similar shots, or show every photo |
+| R / Shift+R | Rotate clockwise / counterclockwise |
 | F5 | Refresh the folder: photos added or removed meanwhile, without losing your place |
 
 All controls live in one icon toolbar at the top. Hover an icon for its action and shortcut.
@@ -36,7 +41,7 @@ bottom-right icon; the matching bottom-right control returns from full screen.
 
 The app remembers the current photo position when reopening the same folder, plus the window size, position and screen. If that screen is disconnected, the window returns to an available screen. A local preview cache (up to 512 MiB) speeds up reopening; full-resolution inspection still reads the original. The next two rows are prefetched in the scrolling direction.
 
-Drag the image to pan at 100%. Rotation affects only this session, not the original file.
+Drag the image to pan at 100%. Rotating a JPEG turns the file itself without any loss of quality; RAW and HEIC files are left untouched and turn on screen only. Undo turns them back.
 RAW and HEIC decoding use the codecs installed in Windows; without a RAW codec, and on Linux,
 RAW photos show the full-size preview the camera embedded in the file. HEIC and AVIF are not
 shown on Linux yet. Unsupported images remain visible as placeholders and can still be sorted.
@@ -44,56 +49,29 @@ The application never downloads codecs.
 For RAW + JPEG pairs, 100% inspects the native RAW when available; a JPEG fallback is explicitly labelled.
 Windows 11 integration uses a small, signed Explorer extension to offer “Open with Sortypix” directly in the modern folder context menu. The classic menu also retains the command, including on folder backgrounds. The identity package must be signed with a certificate trusted by Windows; local development certificates are never trusted automatically.
 
-## Sortypix or Sortypix AI?
+## The optional AI pack (beta, Windows)
 
-Sortypix AI is a second app, in beta: the same Sortypix, plus a model that runs on your
-computer, looks at every photo of the open folder and suggests which ones to set aside.
-Windows only for now. While it analyses, a thin blue line runs under the toolbar;
+The AI pack is a separate 400 MB installer that adds a model to Sortypix. Without it, Sortypix is
+complete and nothing about AI shows. With it, the same app looks at every photo of the open folder
+and suggests which ones to set aside: a thin blue line runs under the toolbar while it analyses,
 then the photos it would set aside get a red dashed outline with their rank in the folder
-("Bottom 8%", or an amber "Off-topic" badge), "Suggest 20%" picks how many, and "Reject suggested"
-moves them all to `rejected/` in one gesture (one Ctrl+Z puts them back). The score rates general
-visual appeal (the LAION aesthetic predictor), not what a photo shows or means to you. The model
-also tags each photo with a few words (dog, beach, night, anime, 1girl...): click in the search
-field to see the folder's tags with their counts, pick one or type several separated by commas,
-like a prompt; other words search freely. Photos get up to four tags from a small layer trained
-on human-checked Open Images labels; drawn, rendered or generated images get fewer, from CLIP
-alone. Nothing is written into your files. The order menu adds "Lowest score first", "Highest score first" and "Most varied first", can
-show only the low scores, the off-topic photos or the bursts, and hides a kind of badge you do
-not want. Press I (or click a badge) for a photo's card: where it stands in the folder, its
-score, its tags, and a likely reason when the score is low (an estimate: only blur is told apart reliably
-for now). On Windows the analysis progress also shows on the taskbar button.
+("Bottom 8%", or an amber "Off-topic" badge). "Suggest 20%" picks how many, and "Reject suggested"
+moves them all to `rejected/` in one gesture. The score rates general visual appeal (the LAION
+aesthetic predictor), not what a photo shows or means to you. Photos of a series are never
+suggested: you compare them yourself.
 
-- **Pick Sortypix** if you want the lightest and fastest sorter. It knows nothing about what is
-  in your photos, and that is the point: you decide everything, nothing runs in the background.
-- **Pick Sortypix AI** if your folders are huge and you would like a second opinion: a score for
-  each photo, bursts of near-identical shots, photos that do not fit with the rest, tags, and search
-  by word ("dog", "sunset").
-
-| | Sortypix | Sortypix AI (beta) |
-|---|---|---|
-| Download | about 5 MB | about 400 MB |
-| On disk | about 16 MB | about 0.6 GB, plus up to 1 GB of analysis cache (3 KB per photo) |
-| Analysis | none | about 10 to 16 photos per second on a 16-core desktop |
-| Network | never | never |
-
-At that pace, 1,000 photos take one to two minutes, 30,000 photos 30 to 50 minutes and
-300,000 photos five to eight hours (projection from the measured speed). Each photo is analysed
-once: moving it into `keep/` or `rejected/` does not start over.
-
-Good to know before you pick Sortypix AI:
+The model also tags each photo with a few words (dog, beach, night, anime, 1girl...): click in the
+search field to see the folder's tags with their counts, pick one or type several separated by
+commas; other words search freely. The order menu adds "Lowest score first", "Highest score first"
+and "Most varied first".
 
 - **Everything stays on your computer.** The model ships inside the installer, the analysis runs
   locally and the app never goes online, not even to update itself.
-- **The model only suggests.** It never moves, renames or deletes a photo by itself. You still
-  keep with a left click and reject with a right click; a suggested photo goes to `rejected/`
-  only when you say so, and Ctrl+Z brings it back.
-- **Bursts are only marked in this beta.** The model is not yet reliable enough at picking the
-  best shot of a burst, so it points the burst out and leaves the choice to you.
-- **It keeps your processor busy while it analyses.** The analysis runs below normal priority, so
-  scrolling and sorting stay smooth, but fans may spin up and a laptop on battery drains faster.
-  Expect about 1.5 GB of memory in use during the analysis.
-- **Both install side by side.** Each has its own folder, Start menu entry and "Open with" entry
-  on folders, and they share their settings. Installing or removing one never touches the other.
+- **The model only suggests.** It never moves, renames or deletes a photo by itself.
+- **It keeps your processor busy while it analyses**: about 10 to 16 photos per second on a 16-core
+  desktop, below normal priority, with about 1.5 GB of memory. Each photo is analysed once.
+- **On disk**: about 0.6 GB, plus up to 1 GB of analysis cache (3 KB per photo).
+- **It replaces the former Sortypix AI app**, whose model it reuses.
 
 ## Build
 

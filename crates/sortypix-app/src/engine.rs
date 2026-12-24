@@ -6,7 +6,7 @@ use crate::{
     },
     storage::Storage,
 };
-use sortypix_core::{Decision, Photo, PhotoId, Session, Status};
+use sortypix_core::{Choice, Decision, Photo, PhotoId, Session, Status, all};
 use sortypix_i18n::{t, tf, tn};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -76,9 +76,9 @@ pub struct Engine {
     read_only: bool,
     /// Files whose image changed since the last call to [`Engine::take_changed`].
     changed: Vec<PathBuf>,
-    /// Photos the last [`Engine::decide`] moved, so the interface lights a folder only for a
-    /// move that happened.
-    moved: usize,
+    /// Decisions the last [`Engine::sort`] carried out, so the interface lights a folder only
+    /// for a move that happened.
+    moved: Vec<Decision>,
 }
 /// Shown when the folder opens and when a gesture is refused.
 pub fn read_only_message() -> String {
@@ -244,50 +244,54 @@ impl Engine {
         self.catalog.clone()
     }
     pub fn decide(&mut self, ids: &[PhotoId], decision: Decision) -> Result<(), String> {
-        self.moved = 0;
+        self.sort(&all(ids, decision))
+    }
+    /// Moves each photo where its decision says: one gesture, one undo.
+    pub fn sort(&mut self, choices: &[Choice]) -> Result<(), String> {
+        self.moved.clear();
         if self.recovery_pending {
             return Err(t("Finish the recovery with Undo first.").into());
         }
-        if ids.is_empty() || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        let ids: BTreeSet<PhotoId> = choices.iter().map(|(id, _)| *id).collect();
+        if choices.is_empty() || ids.len() != choices.len() {
             return Err(t("Nothing to sort").into());
         }
         if self.read_only {
             return Err(read_only_message());
         }
-        let gone = self.forget_vanished(ids);
-        let ids: Vec<PhotoId> = ids
-            .iter()
-            .copied()
-            .filter(|id| !gone.contains(id))
-            .collect();
-        if ids.is_empty() {
+        let gone = self.forget_vanished(&ids);
+        if gone.len() == choices.len() {
             return Err(vanished_message(gone.len()));
         }
-        let ids = &ids[..];
         let lookup: BTreeMap<_, _> = self.catalog.iter().map(|p| (p.id, p)).collect();
-        let photos = ids
+        let photos = choices
             .iter()
-            .map(|id| {
+            .filter(|(id, _)| !gone.contains(id))
+            .map(|(id, decision)| {
                 lookup
                     .get(id)
-                    .cloned()
-                    .cloned()
+                    .map(|photo| ((*photo).clone(), *decision))
                     .ok_or(t("This photo is no longer available").to_owned())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if ids.iter().any(|id| {
+        if photos.iter().any(|(photo, _)| {
             self.session
-                .photo(*id)
+                .photo(photo.id)
                 .is_none_or(|p| p.status != Status::Pending)
         }) {
             return Err(t("This photo is already sorted").into());
         }
         let before = self.storage.undo_count();
-        let report = self.storage.apply(&photos, decision);
-        self.moved = report.completed.len();
-        let logical = !report.completed.is_empty();
+        let report = self.storage.apply(&photos);
+        // The photos that moved are the first ones: a failure stops the gesture.
+        let done: Vec<Choice> = photos[..report.completed.len()]
+            .iter()
+            .map(|(photo, decision)| (photo.id, *decision))
+            .collect();
+        self.moved = done.iter().map(|(_, decision)| *decision).collect();
+        let logical = !done.is_empty();
         if logical {
-            self.session.decide(&report.completed, decision)?;
+            self.session.decide(&done)?;
         }
         if self.storage.undo_count() > before {
             self.history.push(Gesture {
@@ -314,8 +318,7 @@ impl Engine {
     }
     /// Files removed by another program since the listing leave their photo; a photo with no
     /// file left leaves the folder (returned), without a gesture to undo.
-    fn forget_vanished(&mut self, ids: &[PhotoId]) -> BTreeSet<PhotoId> {
-        let wanted: BTreeSet<_> = ids.iter().collect();
+    fn forget_vanished(&mut self, wanted: &BTreeSet<PhotoId>) -> BTreeSet<PhotoId> {
         let mut gone = BTreeSet::new();
         for photo in self.catalog.iter_mut().filter(|p| wanted.contains(&p.id)) {
             std::sync::Arc::make_mut(&mut photo.members)
@@ -407,9 +410,9 @@ impl Engine {
     pub fn take_changed(&mut self) -> Vec<PathBuf> {
         std::mem::take(&mut self.changed)
     }
-    /// Photos the last decision moved.
-    pub fn moved(&self) -> usize {
-        self.moved
+    /// The last gesture moved a photo this way.
+    pub fn moved(&self, decision: Decision) -> bool {
+        self.moved.contains(&decision)
     }
 }
 fn vanished_message(count: usize) -> String {

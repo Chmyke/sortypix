@@ -1,5 +1,31 @@
 [
   {
+    "version": "0.5.0",
+    "date": "2026-12-24",
+    "items": [
+      {
+        "tag": "new",
+        "en": "One decision per scene: the five almost identical sunsets now sit in one stack. Open it, click the best one, and the other four are rejected in the same gesture (one Undo brings them all back).",
+        "fr": "Une décision par scène : les cinq couchers de soleil presque identiques tiennent maintenant dans une seule pile. Ouvrez-la, cliquez sur le meilleur, et les quatre autres sont rejetés du même geste (un seul Annuler les ramène tous)."
+      },
+      {
+        "tag": "new",
+        "en": "The shots of a scene stand side by side, the sharpest is already outlined and the blurred ones are named. Z puts a magnifier on all of them at once, for the eternal question of who blinked.",
+        "fr": "Les prises d'une scène s'affichent côte à côte, la plus nette est déjà entourée et les floues sont signalées. Z pose une loupe sur toutes à la fois, pour l'éternelle question de savoir qui a fermé les yeux."
+      },
+      {
+        "tag": "new",
+        "en": "In full screen, every scene comes up ready to decide: a thousand holiday photos took about 400 gestures instead of 1,000 in our test.",
+        "fr": "En plein écran, chaque scène arrive prête à être tranchée : dans notre essai, mille photos de vacances ont demandé environ 400 gestes au lieu de 1 000."
+      },
+      {
+        "tag": "new",
+        "en": "Sortypix and Sortypix AI are one application again. Search, tags and suggestions appear when the optional AI pack is installed, and stay out of the way when it is not.",
+        "fr": "Sortypix et Sortypix AI ne font plus qu'une seule application. Recherche, étiquettes et suggestions apparaissent si le pack IA facultatif est installé, et se font oublier sinon."
+      }
+    ]
+  },
+  {
     "version": "0.4.2",
     "date": "2026-12-02",
     "items": [

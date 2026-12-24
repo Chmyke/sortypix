@@ -4,7 +4,7 @@ use crate::{
     duplicates::exact_duplicate_groups,
     engine::{Engine, Refreshed},
 };
-use sortypix_core::{Decision, PhotoId};
+use sortypix_core::{Choice, Decision, PhotoId};
 use sortypix_i18n::t;
 use std::{
     path::PathBuf,
@@ -19,7 +19,8 @@ pub enum Command {
     /// Lists the open folder again (see [`Engine::refresh`]).
     Refresh,
     VisibleReady,
-    Decide(Vec<PhotoId>, Decision),
+    /// Sorts these photos, each its own way, as one gesture.
+    Sort(Vec<Choice>),
     Rotate(PhotoId, bool),
     Undo,
 }
@@ -38,8 +39,8 @@ pub struct Snapshot {
     pub handled: u64,
     /// Set by the snapshot that answers [`Command::Refresh`], when the folder was listed.
     pub refreshed: Option<Refreshed>,
-    /// Set by the snapshot that answers a [`Command::Decide`] that moved photos.
-    pub sorted: Option<Decision>,
+    /// The ways photos moved, in the snapshot that answers a [`Command::Sort`].
+    pub sorted: Vec<Decision>,
     /// Files whose image changed on disk (a turn or its undo): previews must be read again.
     pub changed: Vec<PathBuf>,
 }
@@ -186,7 +187,12 @@ impl Worker {
                     Ok(command) => {
                         revision += 1;
                         let mut refreshed = None;
-                        let mut sorted = None;
+                        let mut sorted = Vec::new();
+                        // Sorting or turning photos makes no new copy: a finished search stays
+                        // true. One still running answers for photos that moved: it starts again.
+                        let search = scanning
+                            || needs_job
+                            || !matches!(command, Command::Sort(_) | Command::Rotate(..));
                         let result = match command {
                             Command::Open(root) => {
                                 let handled = revision;
@@ -202,7 +208,7 @@ impl Worker {
                                         listing: true,
                                         handled,
                                         refreshed: None,
-                                        sorted: None,
+                                        sorted: Vec::new(),
                                         changed: Vec::new(),
                                     });
                                     wake();
@@ -234,11 +240,12 @@ impl Worker {
                                 visible_ready = true;
                                 Ok(())
                             }
-                            Command::Decide(ids, decision) => {
-                                let result = engine.decide(&ids, decision);
-                                if engine.moved() > 0 {
-                                    sorted = Some(decision);
-                                }
+                            Command::Sort(choices) => {
+                                let result = engine.sort(&choices);
+                                sorted = [Decision::Keep, Decision::Reject]
+                                    .into_iter()
+                                    .filter(|decision| engine.moved(*decision))
+                                    .collect();
                                 result
                             }
                             Command::Rotate(id, clockwise) => engine.rotate(id, clockwise),
@@ -248,7 +255,7 @@ impl Worker {
                                 engine.undo()
                             }
                         };
-                        if automatic && catalog_final && visible_ready {
+                        if search && automatic && catalog_final && visible_ready {
                             needs_job = true;
                         }
                         let mut state = snapshot(
@@ -355,7 +362,7 @@ fn snapshot(
         listing: false,
         handled,
         refreshed: None,
-        sorted: None,
+        sorted: Vec::new(),
         changed: Vec::new(),
     }
 }
@@ -499,7 +506,7 @@ mod tests {
         waiting.recv_timeout(Duration::from_secs(2)).unwrap();
         worker
             .commands
-            .send(Command::Decide(vec![opened.photos[0].id], Decision::Keep))
+            .send(Command::Sort(vec![(opened.photos[0].id, Decision::Keep)]))
             .unwrap();
         assert_eq!(next().photos.len(), 1);
         worker.commands.send(Command::Undo).unwrap();
@@ -518,6 +525,45 @@ mod tests {
         assert!(!dir.path().join("rejected").exists());
     }
 
+    #[test]
+    fn a_finished_search_for_copies_is_not_done_again_after_a_gesture() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            std::fs::write(dir.path().join(name), name).unwrap();
+        }
+        let (searched, searches) = mpsc::channel();
+        let worker = Worker::start_with_analysis(Arc::new(|| {}), move |job| {
+            searched.send(()).unwrap();
+            analyse_duplicates(job)
+        });
+        let next = || worker.events.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker
+            .commands
+            .send(Command::Open(dir.path().to_owned()))
+            .unwrap();
+        while !next().catalog_final {}
+        worker.commands.send(Command::VisibleReady).unwrap();
+        let mut state = next();
+        while state.duplicates_scanning {
+            state = next();
+        }
+        assert_eq!(searches.try_iter().count(), 1);
+        for left in [2, 1] {
+            worker
+                .commands
+                .send(Command::Sort(vec![(state.photos[0].id, Decision::Keep)]))
+                .unwrap();
+            state = next();
+            assert_eq!(
+                (state.photos.len(), state.duplicates_scanning),
+                (left, false)
+            );
+        }
+        assert_eq!(searches.try_iter().count(), 0);
+        // A refresh may bring copies: it searches.
+        worker.commands.send(Command::Refresh).unwrap();
+        assert!(next().duplicates_scanning);
+    }
     #[test]
     fn refresh_ejects_copies_that_arrive_but_never_after_an_undo() {
         let dir = tempfile::tempdir().unwrap();
@@ -584,7 +630,7 @@ mod tests {
         ] {
             worker
                 .commands
-                .send(Command::Decide(vec![id], decision))
+                .send(Command::Sort(vec![(id, decision)]))
                 .unwrap();
         }
         let mut state = next();

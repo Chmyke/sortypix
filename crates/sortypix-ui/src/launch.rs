@@ -1,15 +1,9 @@
-//! ROLE: Starts the application window; shared by the `sortypix` and `sortypix-ai` binaries.
+//! ROLE: Starts the application window.
 
-/// Window title and eframe application name: Sortypix AI is a separate application.
-#[cfg(not(feature = "ai"))]
 const APP_NAME: &str = "Sortypix";
-#[cfg(feature = "ai")]
-const APP_NAME: &str = "Sortypix AI";
-/// Linux application id, tied to the `.desktop` file of each application.
-#[cfg(all(not(windows), not(feature = "ai")))]
+/// Linux application id, tied to its `.desktop` file.
+#[cfg(not(windows))]
 const APP_ID: &str = "sortypix";
-#[cfg(all(not(windows), feature = "ai"))]
-const APP_ID: &str = "sortypix-ai";
 
 pub fn run() -> eframe::Result {
     #[cfg(windows)]
@@ -22,7 +16,7 @@ pub fn run() -> eframe::Result {
         .filter(|s| {
             matches!(
                 *s,
-                "--session-store" | "--session-restore" | "--session-other"
+                "--session-store" | "--session-restore" | "--session-other" | "--play"
             )
         })
         .map(str::to_owned);

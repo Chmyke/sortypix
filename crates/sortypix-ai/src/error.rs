@@ -1,7 +1,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-/// Everything that can go wrong in the AI edition.
+/// Everything that can go wrong with the AI models.
 ///
 /// Non-exhaustive: later plans may add cases without breaking callers.
 #[derive(Debug)]

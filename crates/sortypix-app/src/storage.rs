@@ -108,11 +108,12 @@ impl<F: FileOps> Storage<F> {
             journal: Vec::new(),
         }
     }
-    pub fn apply(&mut self, photos: &[PhysicalPhoto], decision: Decision) -> BatchReport {
+    /// Moves each photo where its decision says, as one gesture for [`Storage::undo`].
+    pub fn apply(&mut self, choices: &[(PhysicalPhoto, Decision)]) -> BatchReport {
         let mut report = BatchReport::default();
         let mut transaction = Transaction::default();
-        for photo in photos {
-            if let Err(error) = self.move_group(photo, decision, &mut transaction) {
+        for (photo, decision) in choices {
+            if let Err(error) = self.move_group(photo, *decision, &mut transaction) {
                 report.errors.push(error);
                 break;
             }

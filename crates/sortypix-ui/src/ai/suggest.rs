@@ -1,4 +1,4 @@
-//! ROLE: Sortypix AI only. Which shown photos are suggested for rejection, and the mark each
+//! ROLE: With the AI models only. Which shown photos are suggested for rejection, and the mark each
 //! photo carries: pure, no egui, no model.
 //! OWNER: `Ai::arrange` and `Ai::refresh` recompute the marks of the photos currently shown.
 //! INVARIANTS: Only analysed photos currently shown are suggested, each once. Nothing here
@@ -24,8 +24,6 @@ pub(crate) enum Badge {
     Low(u32),
     /// Unlike the rest of the folder (amber).
     OffTopic,
-    /// One of a burst of similar shots (grey).
-    Burst,
 }
 
 impl Badge {
@@ -33,7 +31,6 @@ impl Badge {
         match self {
             Badge::Low(_) => Kind::Low,
             Badge::OffTopic => Kind::OffTopic,
-            Badge::Burst => Kind::Burst,
         }
     }
 }
@@ -42,7 +39,7 @@ impl Badge {
 pub(crate) struct Mark {
     /// Suggested for rejection: red dashed outline, counted by "Reject suggested".
     pub suggested: bool,
-    /// Badges that apply, the one drawn first (off-topic, then score, then burst).
+    /// Badges that apply, the one drawn first (off-topic, then score).
     pub badges: Vec<Badge>,
     /// Kinds of the mark, for the "show only" filter.
     pub kinds: Kinds,
@@ -104,10 +101,9 @@ pub(crate) fn standing(score: f32, scores: &[f32]) -> Option<Standing> {
 }
 
 /// Marks of `shown` (display order, with their facts). With `percent` 0 nothing is suggested;
-/// otherwise the lowest `percent` % of the analysed photos by score, every off-topic photo
-/// (above [`OFF_TOPIC_Z`]) and, when `burst_suggest`, each burst's photos but its best-scored one.
-/// Off-topic photos and bursts keep their badge when not suggested. A repeated id counts once.
-pub(crate) fn suggest(shown: &[(PhotoId, Facts)], percent: u32, burst_suggest: bool) -> Marks {
+/// otherwise the lowest `percent` % of the analysed photos by score and every off-topic photo
+/// (above [`OFF_TOPIC_Z`]), which keeps its badge when not suggested. A repeated id counts once.
+pub(crate) fn suggest(shown: &[(PhotoId, Facts)], percent: u32) -> Marks {
     let mut seen = HashSet::new();
     let shown: Vec<&(PhotoId, Facts)> = shown.iter().filter(|(id, _)| seen.insert(id.0)).collect();
     let percent = percent.min(100) as usize;
@@ -128,25 +124,9 @@ pub(crate) fn suggest(shown: &[(PhotoId, Facts)], percent: u32, burst_suggest: b
     // Rank from the bottom, ties in the photo's favour (as `standing`).
     let sorted: Vec<f32> = analysed.iter().filter_map(|&i| shown[i].1.score).collect();
     let bottom = |score: f32| share(sorted.partition_point(|&s| s < score), sorted.len());
-    // Best score of each burst among the shown photos (ties: first shown).
-    let mut best: HashMap<usize, (f32, usize)> = HashMap::new();
-    for (i, (_, facts)) in shown.iter().enumerate() {
-        if let (Some(burst), Some(score)) = (facts.burst, facts.score) {
-            let entry = best.entry(burst.group).or_insert((score, i));
-            if score > entry.0 {
-                *entry = (score, i);
-            }
-        }
-    }
     let mut marks = Marks::default();
     for (i, (id, facts)) in shown.iter().enumerate() {
         let off_topic = facts.score.is_some() && facts.off_topic.is_some_and(|z| z > OFF_TOPIC_Z);
-        let better = facts
-            .burst
-            .and_then(|b| best.get(&b.group))
-            .filter(|(_, at)| *at != i)
-            .map(|(score, _)| *score);
-        let burst_suggested = burst_suggest && better.is_some();
         let mut tip = Vec::new();
         if off_topic {
             tip.push(t("Off-topic: unlike the rest of the folder").to_string());
@@ -162,31 +142,17 @@ pub(crate) fn suggest(shown: &[(PhotoId, Facts)], percent: u32, burst_suggest: b
                 ],
             ));
         }
-        if let Some(burst) = facts.burst {
-            tip.push(match better {
-                Some(_) if burst_suggest => {
-                    t("Burst: another shot of it scores higher").to_string()
-                }
-                _ => tf(
-                    "Burst: one of {count} similar shots taken together",
-                    &[("count", &burst.size)],
-                ),
-            });
-        }
         let is_low = low.contains(&i);
-        let suggested = percent > 0 && (off_topic || is_low || burst_suggested);
+        let suggested = percent > 0 && (off_topic || is_low);
         let mut badges = Vec::new();
         if off_topic {
             badges.push(Badge::OffTopic);
         }
         if suggested
-            && (is_low || burst_suggested)
+            && is_low
             && let Some(score) = facts.score
         {
             badges.push(Badge::Low(bottom(score)));
-        }
-        if facts.burst.is_some() {
-            badges.push(Badge::Burst);
         }
         if badges.is_empty() {
             continue;
@@ -202,7 +168,6 @@ pub(crate) fn suggest(shown: &[(PhotoId, Facts)], percent: u32, burst_suggest: b
                 kinds: Kinds {
                     low: is_low,
                     off_topic,
-                    burst: facts.burst.is_some(),
                 },
                 tip: tip.join("\n"),
             },
@@ -231,7 +196,6 @@ pub(crate) fn clamp_percent(value: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::view::Burst;
 
     fn photo(id: u64, score: Option<f32>) -> (PhotoId, Facts) {
         (
@@ -252,7 +216,7 @@ mod tests {
             .collect();
         shown.push(photo(10, None));
         shown.push(photo(11, None));
-        let marks = suggest(&shown, 20, false);
+        let marks = suggest(&shown, 20);
         // 20 % of the 10 analysed (not of the 12 shown): scores 1 and 2, in display order.
         assert_eq!(marks.suggested, [PhotoId(3), PhotoId(6)]);
         assert_eq!(
@@ -268,10 +232,10 @@ mod tests {
             Some(Badge::Low(20))
         );
         assert!(!marks.by_id.contains_key(&10));
-        assert_eq!(suggest(&shown, 50, false).suggested.len(), 5);
-        assert_eq!(suggest(&shown, 5, false).suggested.len(), 0);
-        assert_eq!(suggest(&shown, 0, false), Marks::default());
-        assert_eq!(suggest(&[], 20, false), Marks::default());
+        assert_eq!(suggest(&shown, 50).suggested.len(), 5);
+        assert_eq!(suggest(&shown, 5).suggested.len(), 0);
+        assert_eq!(suggest(&shown, 0), Marks::default());
+        assert_eq!(suggest(&[], 20), Marks::default());
     }
 
     #[test]
@@ -279,7 +243,7 @@ mod tests {
         let mut shown: Vec<_> = (0..4).map(|i| photo(i, Some(5. + i as f32))).collect();
         shown[2].1.off_topic = Some(OFF_TOPIC_Z + 0.1);
         shown[3].1.off_topic = Some(OFF_TOPIC_Z);
-        let marks = suggest(&shown, 25, false);
+        let marks = suggest(&shown, 25);
         // The lowest score (id 0) and the off-topic photo (id 2); exactly at the bar is not.
         assert_eq!(marks.suggested, [PhotoId(0), PhotoId(2)]);
         assert_eq!(
@@ -287,7 +251,7 @@ mod tests {
             Some(Badge::OffTopic)
         );
         assert!(!marks.by_id.contains_key(&3));
-        let none = suggest(&shown, 0, false);
+        let none = suggest(&shown, 0);
         assert!(none.suggested.is_empty());
         assert!(!none.by_id[&2].suggested);
         assert_eq!(
@@ -297,50 +261,13 @@ mod tests {
     }
 
     #[test]
-    fn bursts_are_marked_and_suggested_only_when_allowed() {
-        let burst = Some(Burst { group: 0, size: 3 });
-        let mut shown: Vec<_> = [6., 8., 7., 9.]
-            .iter()
-            .enumerate()
-            .map(|(i, &s)| photo(i as u64, Some(s)))
-            .collect();
-        for photo in &mut shown[..3] {
-            photo.1.burst = burst;
-        }
-        let marked = suggest(&shown, 5, false);
-        assert!(marked.suggested.is_empty());
-        for id in 0..3 {
-            let mark = &marked.by_id[&id];
-            assert_eq!(mark.badge(Kinds::default()), Some(Badge::Burst));
-            assert_eq!(mark.tip, "Burst: one of 3 similar shots taken together");
-        }
-        let suggested = suggest(&shown, 5, true);
-        // The best of the burst (id 1, 8.0) stays; the two others are suggested.
-        assert_eq!(suggested.suggested, [PhotoId(0), PhotoId(2)]);
-        assert_eq!(
-            suggested.by_id[&0].tip,
-            "Burst: another shot of it scores higher"
-        );
-        assert_eq!(
-            suggested.by_id[&0].badge(Kinds::default()),
-            Some(Badge::Low(25))
-        );
-    }
-
-    #[test]
     fn hidden_badges_fall_back_to_the_next_kind_and_keep_the_outline() {
-        let burst = Some(Burst { group: 0, size: 2 });
         let mut shown: Vec<_> = (0..4).map(|i| photo(i, Some(1. + i as f32))).collect();
-        shown[0].1.burst = burst;
-        shown[1].1.burst = burst;
         shown[0].1.off_topic = Some(OFF_TOPIC_Z + 1.);
-        let marks = suggest(&shown, 25, false);
+        let marks = suggest(&shown, 25);
         let first = &marks.by_id[&0];
-        assert_eq!(
-            first.badges,
-            [Badge::OffTopic, Badge::Low(25), Badge::Burst]
-        );
-        assert!(first.kinds.low && first.kinds.off_topic && first.kinds.burst);
+        assert_eq!(first.badges, [Badge::OffTopic, Badge::Low(25)]);
+        assert!(first.kinds.low && first.kinds.off_topic);
         let hide = |kinds: &[Kind]| {
             let mut hidden = Kinds::default();
             for &k in kinds {
@@ -349,23 +276,15 @@ mod tests {
             hidden
         };
         assert_eq!(first.badge(hide(&[Kind::OffTopic])), Some(Badge::Low(25)));
-        assert_eq!(
-            first.badge(hide(&[Kind::OffTopic, Kind::Low])),
-            Some(Badge::Burst)
-        );
         assert_eq!(first.badge(hide(&Kind::ALL)), None);
         // Still suggested: the outline and "Reject suggested" do not depend on the badges.
         assert!(first.suggested);
-        // A burst photo that is not low never shows a score badge.
-        let second = &marks.by_id[&1];
-        assert_eq!(second.badges, [Badge::Burst]);
-        assert!(!second.kinds.low && second.kinds.burst);
     }
 
     #[test]
     fn repeated_ids_count_once() {
         let shown = vec![photo(1, Some(1.)), photo(1, Some(1.)), photo(2, Some(9.))];
-        let marks = suggest(&shown, 50, false);
+        let marks = suggest(&shown, 50);
         assert_eq!(marks.suggested, [PhotoId(1)]);
     }
 
@@ -392,12 +311,8 @@ mod tests {
     fn tips_have_no_long_dash() {
         let mut shown = vec![photo(0, Some(1.)), photo(1, Some(2.))];
         shown[0].1.off_topic = Some(9.);
-        shown[0].1.burst = Some(Burst { group: 0, size: 2 });
-        shown[1].1.burst = Some(Burst { group: 0, size: 2 });
-        for burst_suggest in [false, true] {
-            for mark in suggest(&shown, 50, burst_suggest).by_id.values() {
-                assert!(!mark.tip.contains('\u{2014}') && !mark.tip.contains(" \u{2013} ")); // dash-ok
-            }
+        for mark in suggest(&shown, 50).by_id.values() {
+            assert!(!mark.tip.contains('\u{2014}') && !mark.tip.contains(" \u{2013} ")); // dash-ok
         }
     }
 }

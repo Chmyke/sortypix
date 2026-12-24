@@ -8,6 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(2).as_deref() == Some("--large") {
         return large(&dir);
     }
+    if std::env::args().nth(2).as_deref() == Some("--series") {
+        return series(&dir);
+    }
     for n in 0..28u32 {
         let (w, h) = [
             (1200, 800),
@@ -52,6 +55,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *p = Rgb(color);
         }
         image.save(format!("{dir}/Alpine-{:03}.jpg", n + 1))?;
+    }
+    Ok(())
+}
+
+/// Four scenes of three shots each, a little shifted and exposed differently, then two photos
+/// alone: 14 photos, 6 scenes. The second shot of a series is the sharp one.
+fn series(dir: &str) -> Result<(), Box<dyn std::error::Error>> {
+    for n in 0..14u32 {
+        let (scene, take) = if n < 12 { (n / 3, n % 3) } else { (n - 8, 0) };
+        let mut image = RgbImage::from_fn(1200, 800, |x, y| {
+            let (x, y) = (x + take * 12, y + take * 6);
+            let block = ((x / 150) * (scene * 2 + 3)) ^ ((y / 100) * (scene * 6 + 7));
+            let v = block.wrapping_mul(2_654_435_761) >> 24;
+            let fine = (x / 4 * 7 + y / 4 * 13) % 11 * 4;
+            let v = ((v * 3 / 4 + fine) * (10 - take) / 10) as u8;
+            Rgb([v, v / 2 + scene as u8 * 20, 200 - v / 2])
+        });
+        if n < 12 && take != 1 {
+            image = image::imageops::blur(&image, 4.);
+        }
+        image.save(format!("{dir}/Series-{:02}.jpg", n + 1))?;
     }
     Ok(())
 }

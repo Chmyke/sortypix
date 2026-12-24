@@ -2,6 +2,13 @@
 
 What changed in Sortypix, as you would notice it. Newest first.
 
+## 0.5.0 · 2026-12-24
+
+- **New** · One decision per scene: the five almost identical sunsets now sit in one stack. Open it, click the best one, and the other four are rejected in the same gesture (one Undo brings them all back).
+- **New** · The shots of a scene stand side by side, the sharpest is already outlined and the blurred ones are named. Z puts a magnifier on all of them at once, for the eternal question of who blinked.
+- **New** · In full screen, every scene comes up ready to decide: a thousand holiday photos took about 400 gestures instead of 1,000 in our test.
+- **New** · Sortypix and Sortypix AI are one application again. Search, tags and suggestions appear when the optional AI pack is installed, and stay out of the way when it is not.
+
 ## 0.4.2 · 2026-12-02
 
 - **New** · Sortypix now speaks French as well as English. It starts in your system's language, and the keyboard button lets you switch whenever you like.

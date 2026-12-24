@@ -1,8 +1,8 @@
-//! ROLE: Sortypix AI only. Its choices in the settings file shared with Sortypix.
+//! ROLE: With the AI models only. The choices of these controls in the settings file.
 //! OWNER: Gallery.settings; these fields live in `Settings.extra`, which normal Sortypix reads
 //! and writes back unchanged.
 //! INVARIANTS: A missing or malformed value reads as the default; the file orders (date, name,
-//! size) stay in the shared `Settings.order`, so both editions agree on them.
+//! size) stay in the shared `Settings.order`.
 use super::filters::{Kind, Kinds};
 use super::suggest::{PERCENT_DEFAULT, clamp_percent};
 use super::view::Order;
@@ -10,7 +10,7 @@ use sortypix_app::settings::Settings;
 
 const PERCENT_KEY: &str = "ai_suggest_percent";
 const ORDER_KEY: &str = "ai_order";
-/// "Show" entry of the menu: `all` or a mark kind (`low`, `off_topic`, `burst`).
+/// "Show" entry of the menu: `all` or a mark kind (`low`, `off_topic`).
 const SHOW_KEY: &str = "ai_show";
 /// Badges hidden by choice: a list of mark kinds.
 const HIDDEN_KEY: &str = "ai_hidden_badges";
@@ -35,7 +35,6 @@ pub(crate) fn order(settings: &Settings) -> Order {
         Some("score") => Order::LowestScore,
         Some("score-high") => Order::HighestScore,
         Some("varied") => Order::MostVaried,
-        Some("bursts") => Order::Bursts,
         _ => Order::from_file(settings.order),
     }
 }
@@ -49,8 +48,7 @@ pub(crate) fn set_order(settings: &mut Settings, order: Order) {
         None => match order {
             Order::LowestScore => "score",
             Order::HighestScore => "score-high",
-            Order::MostVaried => "varied",
-            _ => "bursts",
+            _ => "varied",
         },
     };
     settings.extra.insert(ORDER_KEY.into(), value.into());
@@ -114,16 +112,16 @@ mod tests {
         settings.extra.insert(SHOW_KEY.into(), "everything".into());
         settings
             .extra
-            .insert(HIDDEN_KEY.into(), serde_json::json!(["burst", 3, "colour"]));
+            .insert(HIDDEN_KEY.into(), serde_json::json!(["low", "burst", 3]));
         assert_eq!(show(&settings), None);
         assert_eq!(
             hidden(&settings),
             Kinds {
-                burst: true,
+                low: true,
                 ..Kinds::default()
             }
         );
-        settings.extra.insert(HIDDEN_KEY.into(), "burst".into());
+        settings.extra.insert(HIDDEN_KEY.into(), "low".into());
         assert_eq!(hidden(&settings), Kinds::default());
     }
 
@@ -137,7 +135,7 @@ mod tests {
         set_show(&mut settings, Some(Kind::OffTopic));
         let mut hide = Kinds::default();
         hide.set(Kind::Low, true);
-        hide.set(Kind::Burst, true);
+        hide.set(Kind::OffTopic, true);
         set_hidden(&mut settings, hide);
         settings.save(&path).unwrap();
         // Normal Sortypix knows none of these fields: it loads, flips its own order, saves.
@@ -158,15 +156,16 @@ mod tests {
         assert_eq!(order(&back), Order::Newest);
         set_order(&mut back, Order::HighestScore);
         assert_eq!(order(&back), Order::HighestScore);
-        set_order(&mut back, Order::Bursts);
-        assert_eq!(order(&back), Order::Bursts);
+        // An entry of an earlier version that no longer exists.
+        back.extra.insert(ORDER_KEY.into(), "bursts".into());
+        assert_eq!(order(&back), Order::Newest);
         assert!(back.newest_first, "the capture order stays as it was");
-        // A size order chosen in either edition is the other's too.
+        // A size order is a file order, kept without the models.
         set_order(&mut back, Order::Largest);
         assert_eq!(back.order, sortypix_app::order::FileOrder::Largest);
         assert_eq!(order(&back), Order::Largest);
         back.set_order(sortypix_app::order::FileOrder::Name);
-        set_order(&mut back, Order::Bursts);
+        set_order(&mut back, Order::MostVaried);
         set_order(&mut back, Order::Name);
         assert_eq!(order(&back), Order::Name);
         set_show(&mut back, None);

@@ -5,11 +5,14 @@ use eframe::egui::{self, Color32, Rect};
 use sortypix_app::{
     catalog::PhysicalPhoto,
     settings::Settings,
+    similar::Scout,
     worker::{Command, Worker},
 };
-use sortypix_core::{Decision, PhotoId};
+use sortypix_core::{Choice, Decision, PhotoId, all};
 use sortypix_i18n::{t, tf};
 use std::{
+    collections::HashSet,
+    ops::Range,
     path::PathBuf,
     sync::{Arc, mpsc},
     time::Instant,
@@ -18,6 +21,15 @@ pub struct Gallery {
     pub(crate) worker: Worker,
     pub(crate) photos: Vec<PhysicalPhoto>,
     pub(crate) turns: Vec<u8>,
+    /// What each cell of the grid holds: a photo or a series, as ranges of `photos`.
+    pub(crate) scenes: Vec<Range<usize>>,
+    series: Arc<crate::scenes::Series>,
+    /// Finds the series in the background; `scouted`: the photos it was given.
+    scout: Scout,
+    scouted: HashSet<PhotoId>,
+    /// Series found and not shown yet, with the photo that was selected then.
+    found: Option<(sortypix_app::similar::Found, Option<PhotoId>)>,
+    pub(crate) compare: crate::compare::Compare,
     pub(crate) settings: Settings,
     settings_path: PathBuf,
     pub(crate) restore_position: bool,
@@ -29,8 +41,11 @@ pub struct Gallery {
     pub(crate) grid_rect: egui::Rect,
     pub(crate) textures: Textures,
     pub(crate) root: Option<PathBuf>,
+    /// Index in `photos`; the grid outlines the scene that holds it.
     pub(crate) selected: usize,
     pub(crate) viewer: bool,
+    /// Full screen to enter or leave at the end of the frame.
+    fullscreen: Option<bool>,
     pub(crate) zoom: bool,
     pub(crate) pan: egui::Vec2,
     /// A command whose result the interface waits for (open, undo, rotate) is not handled yet.
@@ -45,8 +60,8 @@ pub struct Gallery {
     pub(crate) in_flight: Vec<(u64, Vec<PhotoId>)>,
     /// A decision was sent this frame: its photos leave the grid at the start of the next.
     hide_due: bool,
-    /// Last sorting destination, lit briefly on its folder icon once the move happened.
-    pub(crate) flash: Option<(Decision, Instant)>,
+    /// Last sorting destinations, lit briefly on their folder icons once the move happened.
+    pub(crate) flash: Option<(Vec<Decision>, Instant)>,
     /// Photos a refresh brought, outlined for a moment.
     pub(crate) fresh: Option<(std::collections::BTreeSet<PhotoId>, Instant)>,
     /// The undo command waiting for its snapshot (0: none): the photo it brings back is
@@ -54,24 +69,19 @@ pub struct Gallery {
     undo_seq: u64,
     pub(crate) notice: Option<(String, Instant)>,
     pub(crate) undo_count: usize,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     pub(crate) scanning: bool,
     chooser: Option<mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     pub(crate) diagnostic: Option<crate::diagnostic::Diagnostic>,
     pub(crate) benchmark: Option<crate::benchmark::Benchmark>,
     pub(crate) session_probe: Option<crate::session_probe::Probe>,
+    pub(crate) play: Option<crate::play::Play>,
     pub(crate) grid_scroll_to_focus: bool,
     pub(crate) visible_ready_sent: bool,
     pub(crate) catalog_final: bool,
     pub(crate) pending_transition: Option<sortypix_app::settings::Resume>,
     pub(crate) layout: crate::layout::Layout,
     pub(crate) shortcut_editor: crate::shortcuts::Editor,
-    /// The worker's photos and turns in capture order, which `photos` shows in the chosen order.
-    #[cfg(not(feature = "ai"))]
-    base: (Vec<PhysicalPhoto>, Vec<u8>),
-    #[cfg(not(feature = "ai"))]
-    pub(crate) order_targets: crate::toolbar::OrderTargets,
-    #[cfg(feature = "ai")]
     pub(crate) ai: crate::ai::Ai,
 }
 pub const ACCENT: Color32 = crate::theme::BLUE;
@@ -92,7 +102,10 @@ impl Gallery {
                 sortypix_app::settings::cache_dir(),
             )
         };
-        let settings = Settings::load(&path);
+        let mut settings = Settings::load(&path);
+        // The probes check the gestures of single photos on pictures that all look alike;
+        // `--play` turns the series back on.
+        settings.group_series &= diagnostic.is_none();
         // The probes read English texts: they always run in English.
         sortypix_i18n::set(if diagnostic.is_some() {
             sortypix_i18n::Lang::En
@@ -101,10 +114,17 @@ impl Gallery {
         });
         let open = folder.or_else(|| settings.last_folder.clone());
         let wake_ctx = ctx.clone();
+        let found_ctx = ctx.clone();
         let mut app = Self {
             worker: Worker::start(Arc::new(move || wake_ctx.request_repaint())),
             photos: Vec::new(),
             turns: Vec::new(),
+            scenes: Vec::new(),
+            series: Default::default(),
+            scout: Scout::start(Arc::new(move || found_ctx.request_repaint())),
+            scouted: HashSet::new(),
+            found: None,
+            compare: Default::default(),
             settings,
             textures: Textures::new(ctx, cache.join("v2")),
             settings_path: path,
@@ -116,6 +136,7 @@ impl Gallery {
             root: None,
             selected: 0,
             viewer: false,
+            fullscreen: None,
             zoom: false,
             pan: egui::Vec2::ZERO,
             busy: false,
@@ -143,18 +164,14 @@ impl Gallery {
                 None
             },
             session_probe: None,
+            play: None,
             grid_scroll_to_focus: false,
             visible_ready_sent: false,
             catalog_final: true,
             pending_transition: None,
             layout: Default::default(),
             shortcut_editor: Default::default(),
-            #[cfg(not(feature = "ai"))]
-            base: Default::default(),
-            #[cfg(not(feature = "ai"))]
-            order_targets: Default::default(),
             // Last: the worker and preview threads above must exist first (thread priorities).
-            #[cfg(feature = "ai")]
             ai: crate::ai::Ai::new(&cache, cc),
         };
         if let Some(folder) = open {
@@ -190,7 +207,7 @@ impl Gallery {
         if self.busy {
             return false;
         }
-        let decision = matches!(command, Command::Decide(..));
+        let decision = matches!(command, Command::Sort(..));
         match self.worker.commands.try_send(command) {
             Ok(()) => {
                 self.sent += 1;
@@ -216,19 +233,26 @@ impl Gallery {
         self.scroll_offset = 0.;
         self.scroll_down = true;
         self.viewer = false;
+        self.compare = Default::default();
+        self.scouted.clear();
+        self.found = None;
         self.selected = 0;
         self.textures.clear();
         self.visible_ready_sent = false;
         self.catalog_final = false;
         self.pending_transition = None;
         self.anchor = None;
-        #[cfg(feature = "ai")]
         self.ai.folder_opened();
         self.send(Command::Open(folder));
     }
     pub(crate) fn decide(&mut self, ids: Vec<PhotoId>, decision: Decision) {
-        if !ids.is_empty() {
-            if self.send(Command::Decide(ids.clone(), decision)) {
+        self.sort(all(&ids, decision));
+    }
+    /// Sorts photos, each its own way, in one gesture.
+    pub(crate) fn sort(&mut self, choices: Vec<Choice>) {
+        if !choices.is_empty() {
+            let ids = choices.iter().map(|(id, _)| *id).collect();
+            if self.send(Command::Sort(choices)) {
                 self.in_flight.push((self.sent, ids));
                 self.undo_count += 1;
                 // PITFALL: the grid may be drawing this frame from the current layout.
@@ -240,9 +264,6 @@ impl Gallery {
     /// Takes the photos of the decisions in flight out of the grid, keeping the selection on
     /// the same photo when it stays (else at the same place, like a snapshot).
     pub(crate) fn hide_in_flight(&mut self) {
-        if self.in_flight.is_empty() {
-            return;
-        }
         let hidden: std::collections::BTreeSet<PhotoId> = self
             .in_flight
             .iter()
@@ -257,17 +278,62 @@ impl Gallery {
         self.photos = photos;
         self.turns = turns;
         self.selected = selected;
+        self.scenes = self.shown_series().scenes(self.photos.iter().map(|p| p.id));
         self.layout.invalidate();
     }
-    /// Shows the capture-ordered snapshot in the chosen file order.
-    #[cfg(not(feature = "ai"))]
-    pub(crate) fn arrange_files(&mut self) {
-        let (photos, turns) = &self.base;
-        let shown = sortypix_app::order::arrange(photos, self.settings.order);
-        self.photos = shown.iter().map(|&i| photos[i].clone()).collect();
-        self.turns = shown.iter().map(|&i| turns[i]).collect();
-        self.layout.invalidate();
+    /// Shows these photos (display order), each series gathered where its first one is.
+    pub(crate) fn show(&mut self, photos: Vec<PhysicalPhoto>, turns: Vec<u8>) {
+        let ids: Vec<PhotoId> = photos.iter().map(|p| p.id).collect();
+        let order = self.shown_series().gather(&ids);
+        self.photos = order.iter().map(|&i| photos[i].clone()).collect();
+        self.turns = order.iter().map(|&i| turns[i]).collect();
         self.hide_in_flight();
+    }
+    /// The series the grid shows as such (none when photos are not grouped).
+    pub(crate) fn shown_series(&self) -> Arc<crate::scenes::Series> {
+        if self.settings.group_series {
+            self.series.clone()
+        } else {
+            Default::default()
+        }
+    }
+    /// Gives the scout the photos it has not seen, once their capture times are known.
+    fn look_for_series(&mut self, photos: &[PhysicalPhoto]) {
+        if self.settings.group_series
+            && self.catalog_final
+            && photos.iter().any(|p| !self.scouted.contains(&p.id))
+        {
+            self.scouted = photos.iter().map(|p| p.id).collect();
+            self.scout.look_at(photos.to_vec());
+        }
+    }
+    /// Groups the shots of one scene, or shows every photo on its own.
+    pub(crate) fn toggle_series(&mut self) {
+        self.settings.group_series = !self.settings.group_series;
+        self.scouted.clear();
+        self.compare = Default::default();
+        let photos = self.ai.photos().to_vec();
+        self.look_for_series(&photos);
+        self.anchor = self.grid_anchor();
+        self.ai_arrange();
+    }
+    /// Opens the photo view on the selected scene, over the whole screen.
+    pub(crate) fn enter_viewer(&mut self) {
+        self.viewer = true;
+        self.compare = Default::default();
+        self.zoom = false;
+        self.pan = egui::Vec2::ZERO;
+        self.fullscreen = Some(true);
+    }
+    pub(crate) fn leave_viewer(&mut self) {
+        self.viewer = false;
+        self.zoom = false;
+        // Opened from the grid, the comparison never left its place there.
+        if !self.compare.from_grid {
+            self.grid_scroll_to_focus = true;
+            self.fullscreen = Some(false);
+        }
+        self.compare = Default::default();
     }
     pub(crate) fn undo(&mut self) {
         if self.send(Command::Undo) {
@@ -285,15 +351,22 @@ impl Gallery {
         }
         let top = self.scroll_offset;
         let row = self.layout.visible(top, top).start;
-        let index = self.layout.rows.get(row)?.start;
-        let cell = self.layout.cells.get(index)?;
+        let scene = self.layout.rows.get(row)?.start;
+        let cell = self.layout.cells.get(scene)?;
         let fraction = ((top - cell.top()) / cell.height()).clamp(0., 1.);
-        Some((self.photos.get(index)?.id, fraction))
+        let first = self.scenes.get(scene)?.start;
+        Some((self.photos.get(first)?.id, fraction))
+    }
+    /// The cell of the grid that holds the photo at `index`.
+    pub(crate) fn cell_of(&self, index: usize) -> Option<egui::Rect> {
+        let scene = crate::scenes::scene_at(&self.scenes, index);
+        self.layout.cells.get(scene).copied()
     }
     /// A refresh was answered: previews and analysis forget the files it read.
     fn refreshed(&mut self, found: sortypix_app::engine::Refreshed) {
         self.textures.files_changed(&found.read);
-        #[cfg(feature = "ai")]
+        self.scout.forget(&found.read);
+        self.scouted.clear();
         self.ai.files_changed(&found.read);
         let notice =
             crate::feedback::refresh_notice(found.added, found.removed, !found.read.is_empty());
@@ -315,12 +388,11 @@ impl Gallery {
                 self.anchor = anchor;
                 refreshed = true;
             }
-            if let Some(decision) = state.sorted {
-                self.flash = Some((decision, Instant::now()));
+            if !state.sorted.is_empty() {
+                self.flash = Some((state.sorted.clone(), Instant::now()));
             }
             if !state.changed.is_empty() {
                 self.textures.files_changed(&state.changed);
-                #[cfg(feature = "ai")]
                 self.ai.files_changed(&state.changed);
             }
             if let Some(benchmark) = &mut self.benchmark {
@@ -337,9 +409,6 @@ impl Gallery {
                 self.photos.iter().map(|p| p.id).collect();
             let undone = self.undo_seq > 0 && state.handled >= self.undo_seq;
             self.in_flight.retain(|(seq, _)| *seq > state.handled);
-            self.photos = state.photos;
-            self.layout.invalidate();
-            self.turns = state.turns;
             self.root = state.root;
             self.undo_count = state.undo_count + self.in_flight.len();
             self.error = state.error;
@@ -350,16 +419,8 @@ impl Gallery {
             self.busy_since = self
                 .busy
                 .then(|| self.busy_since.unwrap_or_else(Instant::now));
-            #[cfg(not(feature = "ai"))]
-            {
-                self.base = (
-                    std::mem::take(&mut self.photos),
-                    std::mem::take(&mut self.turns),
-                );
-                self.arrange_files();
-            }
-            #[cfg(feature = "ai")]
-            self.ai_snapshot();
+            self.look_for_series(&state.photos);
+            self.ai_snapshot(state.photos, state.turns);
             self.selected = previous_id
                 .and_then(|id| self.photos.iter().position(|p| p.id == id))
                 .unwrap_or(self.selected)
@@ -376,14 +437,25 @@ impl Gallery {
                 let ids = arrived.iter().map(|&i| self.photos[i].id).collect();
                 self.fresh = Some((ids, Instant::now()));
             }
-            if self.photos.is_empty() {
-                self.viewer = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            if self.photos.is_empty() && self.viewer {
+                self.leave_viewer();
             }
             self.settings.last_folder = self.root.clone();
         }
+        if let Some(found) = self.scout.poll() {
+            self.found = Some((found, self.current_id()));
+        }
+        // The scene shown large never changes under the eyes: a photo alone that became a series
+        // as it was kept would reject shots nobody has seen. The answer waits for the next one.
+        let watched = self.current_id();
+        if let Some((found, _)) = self.found.take_if(|(_, on)| !self.viewer || *on != watched) {
+            self.series = Arc::new(crate::scenes::Series::new(&found.series));
+            if self.settings.group_series {
+                self.anchor = self.grid_anchor();
+                self.ai_arrange();
+            }
+        }
         self.textures.poll(ctx);
-        #[cfg(feature = "ai")]
         self.ai_frame(ctx);
         if !self.visible_ready_sent
             && self.root.is_some()
@@ -477,6 +549,9 @@ impl Gallery {
         self.poll(&ctx);
         self.remember_window(&ctx);
         self.keyboard(&ctx);
+        if self.comparing() && !self.busy && !self.shortcut_editor.open {
+            self.compare_keys(&ctx);
+        }
         let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
         if let Some(folder) = dropped
             && folder.is_dir()
@@ -503,18 +578,21 @@ impl Gallery {
             .filter(|(_, at)| crate::feedback::notice_shown(*at, now))
             .map(|(text, _)| text.as_str());
         crate::feedback::overlay(&ctx, &mut self.error, notice);
-        #[cfg(feature = "ai")]
         self.ai_card(&ctx);
         self.shortcut_dialog(&ctx);
         self.run_diagnostic(&ctx);
         self.run_session_probe(&ctx);
+        self.run_play(&ctx);
+        if let Some(fullscreen) = self.fullscreen.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+        }
         self.schedule_repaint(&ctx, now);
     }
     /// The application sleeps between events: the worker and the preview threads wake it,
     /// and what changes on its own (glow, busy state, notice, a probe) names its deadline.
     fn schedule_repaint(&self, ctx: &egui::Context, now: Instant) {
-        if let Some((_, at)) = self.flash
-            && crate::feedback::glow(at, now) > 0.
+        if let Some((_, at)) = &self.flash
+            && crate::feedback::glow(*at, now) > 0.
         {
             ctx.request_repaint_after(crate::feedback::GLOW_FRAME);
         }
@@ -619,6 +697,9 @@ impl eframe::App for Gallery {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if let Some(d) = &mut self.diagnostic {
             d.inject(input);
+        }
+        if let Some(play) = &mut self.play {
+            play.inject(input);
         }
         if !self.viewer && !self.shortcut_editor.open {
             crate::grid::resize_input(

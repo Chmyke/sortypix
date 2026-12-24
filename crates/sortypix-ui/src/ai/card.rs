@@ -1,5 +1,5 @@
-//! ROLE: Sortypix AI only. The photo card (feedback of 2026-10-23, A1): score and standing in
-//! the folder, off-topic, burst with its photos outlined in the grid, the likely reason of a
+//! ROLE: With the AI models only. The photo card (feedback of 2026-10-23, A1): score and standing in
+//! the folder, off-topic, the likely reason of a
 //! low score; and the legend of the marks in the shortcuts dialog.
 //! OWNER: `Ai.card` holds the photo shown; the "Photo details" shortcut (I) and a click on a
 //! badge open it, the same again, Esc or the cross close it.
@@ -156,15 +156,6 @@ pub(crate) fn content(facts: &Facts, scores: &[f32], suggested: bool) -> Vec<Lin
         Some(_) => lines.push(line(t("Fits with the rest of the folder"), Tone::Dim)),
         None => {}
     }
-    if let Some(burst) = facts.burst {
-        lines.push(line(
-            tf(
-                "Burst: one of {count} similar shots taken together, outlined in the grid",
-                &[("count", &burst.size)],
-            ),
-            Tone::Text,
-        ));
-    }
     if suggested {
         lines.push(line(t("Suggested for rejection"), Tone::Red));
     }
@@ -175,7 +166,7 @@ impl Gallery {
     /// The "Photo details" shortcut: the card of the photo under the pointer, else of the
     /// selected one; the same photo again closes it.
     pub(crate) fn ai_card_shortcut(&mut self) {
-        if self.viewer {
+        if self.viewer || self.ai.state() == super::State::Absent {
             return;
         }
         if let Some(id) = self.ai.hovered.or_else(|| self.current_id()) {
@@ -356,6 +347,9 @@ impl Gallery {
 
     /// The legend of the marks, in the shortcuts dialog.
     pub(crate) fn ai_legend(&mut self, ui: &mut egui::Ui) {
+        if self.ai.state() == super::State::Absent {
+            return;
+        }
         self.ai.legend_drawn = true;
         ui.separator();
         ui.strong(t("Marks"));
@@ -369,10 +363,6 @@ impl Gallery {
             (
                 Badge::OffTopic,
                 t("Off-topic: unlike the rest of the folder, outlined in red"),
-            ),
-            (
-                Badge::Burst,
-                t("Burst: similar shots taken together, only marked"),
             ),
         ];
         egui::Grid::new("sortypix-ai-legend")
@@ -406,7 +396,6 @@ impl Gallery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::view::Burst;
 
     fn facts(score: f32) -> Facts {
         Facts {
@@ -462,11 +451,10 @@ mod tests {
     }
 
     #[test]
-    fn off_topic_burst_and_not_analysed_in_plain_words() {
+    fn off_topic_and_not_analysed_in_plain_words() {
         let scores = [5., 6.];
         let mut f = facts(6.);
         f.off_topic = Some(OFF_TOPIC_Z + 0.5);
-        f.burst = Some(Burst { group: 2, size: 4 });
         let texts: Vec<String> = content(&f, &scores, true)
             .into_iter()
             .map(|l| l.text)
@@ -477,7 +465,6 @@ mod tests {
                 "Top 50% of this folder for visual appeal",
                 "Aesthetic score 6.0 (LAION, about 1 to 10)",
                 "Off-topic: unlike the rest of the folder",
-                "Burst: one of 4 similar shots taken together, outlined in the grid",
                 "Suggested for rejection",
             ]
         );

@@ -1,4 +1,4 @@
-//! ROLE: Sortypix AI only. The search field's state: typed words split into tags and free words,
+//! ROLE: With the AI models only. The search field's state: typed words split into tags and free words,
 //! the free words' text embedding computed off the interface thread, and what the grid applies.
 //! OWNER: `Ai` holds one `Search`; the toolbar edits `text`, `Ai::poll_search` drives it.
 //! INVARIANTS: Never waits on the model: an embedding is asked once per settled text and read

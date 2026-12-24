@@ -74,6 +74,9 @@ impl Gallery {
                         .spacing(egui::vec2(20., 7.))
                         .show(ui, |ui| {
                             for action in Action::ALL {
+                                if action == Action::PhotoCard && self.ai.models().is_none() {
+                                    continue;
+                                }
                                 ui.label(action.label());
                                 let capturing = self.shortcut_editor.capturing == Some(action);
                                 let label = if capturing {
@@ -118,7 +121,6 @@ impl Gallery {
                         "Drag at 100%: pan · Wheel over the size slider: resize thumbnails",
                     ));
                     ui.checkbox(&mut self.settings.swapped, t("Swap left and right clicks"));
-                    #[cfg(feature = "ai")]
                     self.ai_legend(ui);
                 });
             ui.separator();

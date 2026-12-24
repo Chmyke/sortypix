@@ -1,7 +1,7 @@
-#[cfg(feature = "ai")]
 mod ai;
 mod benchmark;
 pub mod commands;
+mod compare;
 mod controls;
 mod diagnostic;
 mod feedback;
@@ -12,7 +12,9 @@ mod icons;
 pub mod launch;
 mod layout;
 mod mouse;
+mod play;
 mod preview_queue;
+mod scenes;
 mod session_probe;
 mod shortcuts;
 mod textures;
